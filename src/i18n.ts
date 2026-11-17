@@ -197,6 +197,7 @@ export type Translations = {
     results: string;
     sortByName: string;
     sortByLikes: string;
+    sortByDate: string;
   };
 };
 
@@ -418,6 +419,7 @@ const translations: Record<Language, Translations> = {
       results: "résultats",
       sortByName: "A → Z",
       sortByLikes: "Plébiscitées",
+      sortByDate: "Récentes",
     },
   },
   en: {
@@ -631,6 +633,7 @@ const translations: Record<Language, Translations> = {
       results: "results",
       sortByName: "A → Z",
       sortByLikes: "Most liked",
+      sortByDate: "Recent",
     },
   },
   ru: {
@@ -846,6 +849,7 @@ const translations: Record<Language, Translations> = {
       results: "результатов",
       sortByName: "А → Я",
       sortByLikes: "Популярные",
+      sortByDate: "Новые",
     },
   },
 };
@@ -882,6 +886,22 @@ export const formatMessagesCount = (count: number, language: Language): string =
   if (language === "en") return `${count} ${count === 1 ? "message" : "messages"}`;
   if (language === "ru") return `${count} ${ruPlural(count, "сообщение", "сообщения", "сообщений")}`;
   return `${count} ${count > 1 ? "messages" : "message"}`;
+};
+
+/** Date du dernier message d'une série : « aujourd'hui », « il y a 3 j », sinon la date. */
+export const formatLastActivity = (unixSeconds: number, language: Language, now = Date.now()): string => {
+  const date = new Date(unixSeconds * 1000);
+  const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const days = Math.round((startOfDay(new Date(now)) - startOfDay(date)) / 86400000);
+  if (days <= 0) return language === "en" ? "today" : language === "ru" ? "сегодня" : "aujourd'hui";
+  if (days === 1) return language === "en" ? "yesterday" : language === "ru" ? "вчера" : "hier";
+  if (days < 30) {
+    if (language === "en") return `${days} days ago`;
+    if (language === "ru") return `${days} ${ruPlural(days, "день", "дня", "дней")} назад`;
+    return `il y a ${days} j`;
+  }
+  const locale = language === "en" ? "en-GB" : language === "ru" ? "ru-RU" : "fr-FR";
+  return date.toLocaleDateString(locale, { day: "numeric", month: "short", year: "numeric" });
 };
 
 export const getT = (language: Language): Translations =>

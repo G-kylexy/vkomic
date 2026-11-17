@@ -18,7 +18,7 @@ import { LinearGradient } from "expo-linear-gradient";
 import { FlashList, FlashListRef } from "@shopify/flash-list";
 
 import { TabId } from "../components/BottomNav";
-import { getT, formatFilesCount, formatResultsCount, formatMessagesCount, Language } from "../i18n";
+import { getT, formatFilesCount, formatResultsCount, formatMessagesCount, formatLastActivity, Language } from "../i18n";
 import { useAppData, useDownloads } from "../context/AppDataContext";
 import { useVk } from "../context/VkContext";
 import { useVkSignIn } from "../hooks/useVkSignIn";
@@ -119,7 +119,9 @@ const stylesWithPalette = (p: typeof defaultPalette, a: AccentType, screenWidth:
     folderRowIcon: { width: 44, height: 44, borderRadius: radius.md, backgroundColor: `${a.accent}15`, borderWidth: 1, borderColor: `${a.accent}30`, alignItems: "center", justifyContent: "center" },
     folderRowChevron: { display: isTablet ? "none" : "flex" },
     folderRowText: { flex: 1, gap: 6 },
-    folderRowStars: { flexDirection: "row", alignItems: "center", gap: 2 },
+    folderRowStars: { flexDirection: "row", alignItems: "center", gap: 2, marginTop: 5 },
+    folderRowDate: { flexDirection: "row", alignItems: "center", gap: 5 },
+    folderRowDateText: { color: p.subtle, fontSize: 12, fontWeight: "700" },
     folderRowStats: { color: p.muted, fontSize: 12, fontWeight: "700", marginLeft: 6 },
     folderRowTitle: { color: p.text, fontSize: isTablet ? 14 : 16, fontWeight: "900" },
     searchCountRow: { flexDirection: "row", alignItems: "center", gap: 4, marginBottom: spacing.xs },
@@ -203,6 +205,11 @@ type FolderRowProps = {
 };
 
 const STAR_COLOR = "#F5B301";
+/** Dernier message il y a moins de 7 jours : mis en avant. */
+const isRecent = (unixSeconds: number) => Date.now() - unixSeconds * 1000 < 7 * 86400000;
+
+type SortMode = "name" | "likes" | "date";
+const NEXT_SORT: Record<SortMode, SortMode> = { name: "likes", likes: "date", date: "name" };
 
 const FolderRow = memo<FolderRowProps>(({ node, palette: p, accent, styles, onPress, stars, language }) => {
   const handlePress = useCallback(() => void onPress(node), [node, onPress]);
@@ -238,6 +245,14 @@ const FolderRow = memo<FolderRowProps>(({ node, palette: p, accent, styles, onPr
             </Text>
           </View>
         )}
+        {node.updated ? (
+          <View style={styles.folderRowDate}>
+            <Ionicons name="time-outline" size={13} color={isRecent(node.updated) ? accent.accentBright : p.subtle} />
+            <Text style={[styles.folderRowDateText, isRecent(node.updated) && { color: accent.accentBright }]} numberOfLines={1}>
+              {formatLastActivity(node.updated, language)}
+            </Text>
+          </View>
+        ) : null}
       </View>
       {/* Sur tablette, les cartes en grille sont trop étroites pour le chevron */}
       <Ionicons name="chevron-forward" size={16} color={p.subtle} style={styles.folderRowChevron} />
@@ -476,17 +491,18 @@ export const HomeScreen: React.FC<{ isActive?: boolean, onNavigate?: (tab: TabId
     });
   }, [displayNodes]);
 
-  const [sortByLikes, setSortByLikes] = useState(false);
+  const [sortMode, setSortMode] = useState<SortMode>("name");
   const rawFolderNodes = useMemo(
     () => uniqueDisplayNodes.filter((n: VkNode) => n.type !== "file"),
     [uniqueDisplayNodes],
   );
   const hasLikes = rawFolderNodes.some((n) => n.likes !== undefined);
   const folderNodes = useMemo(() => {
-    if (!sortByLikes) return rawFolderNodes;
-    // Séries sans J'aime connus à la fin, dans leur ordre d'origine (tri stable).
-    return [...rawFolderNodes].sort((a, b) => (b.likes ?? -1) - (a.likes ?? -1));
-  }, [rawFolderNodes, sortByLikes]);
+    // Séries sans valeur connue à la fin, dans leur ordre d'origine (tri stable).
+    if (sortMode === "likes") return [...rawFolderNodes].sort((a, b) => (b.likes ?? -1) - (a.likes ?? -1));
+    if (sortMode === "date") return [...rawFolderNodes].sort((a, b) => (b.updated ?? -1) - (a.updated ?? -1));
+    return rawFolderNodes;
+  }, [rawFolderNodes, sortMode]);
 
   // Étoiles relatives au dossier : 5 pour le cinquième des séries les plus aimées,
   // 1 pour le cinquième le moins aimé.
@@ -551,7 +567,7 @@ export const HomeScreen: React.FC<{ isActive?: boolean, onNavigate?: (tab: TabId
   const currentFolderId = navPath[navPath.length - 1]?.id;
   useEffect(() => {
     listRef.current?.scrollToOffset({ offset: 0, animated: false });
-  }, [currentFolderId, sortByLikes]);
+  }, [currentFolderId, sortMode]);
 
   const openLibrary = useCallback(() => onNavigate?.("library"), [onNavigate]);
 
@@ -678,16 +694,20 @@ export const HomeScreen: React.FC<{ isActive?: boolean, onNavigate?: (tab: TabId
         </ScrollView>
         {hasLikes && (
           <TouchableOpacity
-            style={[styles.sortPill, sortByLikes && styles.sortPillActive]}
-            onPress={() => setSortByLikes((v) => !v)}
+            style={[styles.sortPill, sortMode !== "name" && styles.sortPillActive]}
+            onPress={() => setSortMode((m) => NEXT_SORT[m])}
             hitSlop={8}
             activeOpacity={0.6}
             accessibilityRole="button"
-            accessibilityState={{ selected: sortByLikes }}
+            accessibilityState={{ selected: sortMode !== "name" }}
           >
-            <Ionicons name={sortByLikes ? "heart" : "text-outline"} size={16} color={sortByLikes ? accent.accentBright : p.muted} />
-            <Text style={[styles.crumbText, sortByLikes && { color: accent.accentBright }]}>
-              {sortByLikes ? t.browser.sortByLikes : t.browser.sortByName}
+            <Ionicons
+              name={sortMode === "likes" ? "heart" : sortMode === "date" ? "time" : "text-outline"}
+              size={16}
+              color={sortMode !== "name" ? accent.accentBright : p.muted}
+            />
+            <Text style={[styles.crumbText, sortMode !== "name" && { color: accent.accentBright }]}>
+              {sortMode === "likes" ? t.browser.sortByLikes : sortMode === "date" ? t.browser.sortByDate : t.browser.sortByName}
             </Text>
           </TouchableOpacity>
         )}

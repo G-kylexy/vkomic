@@ -20,6 +20,8 @@ export interface VkNode {
   coverUrl?: string; // Jaquette VK : aperçu du document ou photo postée avec lui
   likes?: number; // Série : total des J'aime sur les messages du sujet VK
   messages?: number; // Série : nombre de messages du sujet VK
+  updated?: number; // Série : date du dernier message du sujet VK (secondes Unix)
+  statsAt?: number; // Date (ms) à laquelle likes / messages / updated ont été lus
 }
 
 export type VkConnectionStatus = {

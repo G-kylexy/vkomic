@@ -87,6 +87,19 @@ const STORAGE_KEYS = {
 };
 
 const DOWNLOAD_DIR_NAME = "vkomic-downloads";
+
+// Cache des jaquettes et stats VK par série (id du nœud).
+const TOPIC_META_KEY = "vk_topic_meta_v1";
+const STATS_TTL_MS = 6 * 60 * 60 * 1000;
+const COVER_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+type TopicMeta = {
+  coverUrl?: string;
+  coverAt?: number;
+  likes?: number;
+  messages?: number;
+  updated?: number;
+  statsAt?: number;
+};
 const VK_DOWNLOAD_HEADERS = {
   "User-Agent": "Vkomic/1.4.2 (+https://github.com/G-kylexy/vkomic)",
   Accept: "*/*",
@@ -1145,34 +1158,96 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({
     setNavPath((prev) => apply(prev));
   };
 
-  // Jaquettes des séries affichées mais pas encore ouvertes, demandées une seule fois.
-  const coverRequestedRef = useRef(new Set<string>());
+  /*
+   * Cache disque des jaquettes et stats des séries, séparé du catalogue : il survit
+   * aux synchronisations et s'affiche dès l'ouverture d'un dossier, avant VK.
+   * Les stats sont relues après STATS_TTL_MS, les jaquettes après COVER_TTL_MS.
+   */
+  const topicMetaRef = useRef<Record<string, TopicMeta>>({});
+  const [topicMetaLoaded, setTopicMetaLoaded] = useState(false);
+  const topicMetaSaveRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
-    if (!token || isTokenInvalid || !currentFolder) return;
-    const missing = rawCurrentNodes.filter((n) =>
-      n.type !== "file" && n.vkTopicId && !n.coverUrl && !coverRequestedRef.current.has(n.id)
-    );
-    if (missing.length === 0) return;
-    missing.forEach((n) => coverRequestedRef.current.add(n.id));
-    // Pas d'annulation : appliquer les jaquettes après avoir quitté le dossier est sans risque.
-    void fetchTopicCovers(token, missing, (covers) => {
-      const patches: Record<string, Partial<VkNode>> = {};
-      Object.entries(covers).forEach(([id, coverUrl]) => { patches[id] = { coverUrl }; });
-      patchNodes(patches, (n) => !n.coverUrl);
+    AsyncStorage.getItem(TOPIC_META_KEY)
+      .then((raw) => { if (raw) topicMetaRef.current = JSON.parse(raw) || {}; })
+      .catch(() => { })
+      .finally(() => setTopicMetaLoaded(true));
+  }, []);
+  const recordTopicMeta = (entries: Record<string, TopicMeta>) => {
+    Object.entries(entries).forEach(([id, meta]) => {
+      topicMetaRef.current[id] = { ...topicMetaRef.current[id], ...meta };
     });
-  }, [currentFolder?.id, rawCurrentNodes, token, isTokenInvalid]);
+    if (topicMetaSaveRef.current) clearTimeout(topicMetaSaveRef.current);
+    topicMetaSaveRef.current = setTimeout(() => {
+      AsyncStorage.setItem(TOPIC_META_KEY, JSON.stringify(topicMetaRef.current)).catch(() => { });
+    }, 2000);
+  };
 
-  // J'aime et nombre de messages des séries affichées (étoiles et tri « plébiscitées »).
+  // Jaquettes et stats des séries affichées : d'abord le cache, puis VK pour ce qui
+  // manque ou a vieilli. Chaque série n'est demandée qu'une fois par session.
+  const coverRequestedRef = useRef(new Set<string>());
   const statsRequestedRef = useRef(new Set<string>());
   useEffect(() => {
-    if (!token || isTokenInvalid || !currentFolder) return;
-    const missing = rawCurrentNodes.filter((n) =>
-      n.type !== "file" && n.vkTopicId && n.likes === undefined && !statsRequestedRef.current.has(n.id)
-    );
-    if (missing.length === 0) return;
-    missing.forEach((n) => statsRequestedRef.current.add(n.id));
-    void fetchTopicStats(token, missing, (stats) => patchNodes(stats));
-  }, [currentFolder?.id, rawCurrentNodes, token, isTokenInvalid]);
+    if (!topicMetaLoaded || !currentFolder) return;
+    const now = Date.now();
+    const series = rawCurrentNodes.filter((n) => n.type !== "file" && n.vkTopicId);
+    if (series.length === 0) return;
+
+    const fromCache: Record<string, Partial<VkNode>> = {};
+    series.forEach((n) => {
+      const meta = topicMetaRef.current[n.id];
+      if (!meta) return;
+      const patch: Partial<VkNode> = {};
+      if (!n.coverUrl && meta.coverUrl) patch.coverUrl = meta.coverUrl;
+      if (meta.statsAt && meta.statsAt > (n.statsAt ?? 0)) {
+        Object.assign(patch, { likes: meta.likes, messages: meta.messages, updated: meta.updated, statsAt: meta.statsAt });
+      }
+      if (Object.keys(patch).length > 0) fromCache[n.id] = patch;
+    });
+    if (Object.keys(fromCache).length > 0) patchNodes(fromCache);
+
+    if (!token || isTokenInvalid) return;
+    // Pas d'annulation : appliquer les résultats après avoir quitté le dossier est sans risque.
+    const needCovers = series.filter((n) => {
+      const meta = topicMetaRef.current[n.id];
+      const known = n.coverUrl || meta?.coverUrl || (meta?.coverAt && now - meta.coverAt < COVER_TTL_MS);
+      return !known && !coverRequestedRef.current.has(n.id);
+    });
+    if (needCovers.length > 0) {
+      needCovers.forEach((n) => coverRequestedRef.current.add(n.id));
+      const found = new Set<string>();
+      void fetchTopicCovers(token, needCovers, (covers) => {
+        const patches: Record<string, Partial<VkNode>> = {};
+        const metas: Record<string, TopicMeta> = {};
+        Object.entries(covers).forEach(([id, coverUrl]) => {
+          found.add(id);
+          patches[id] = { coverUrl };
+          metas[id] = { coverUrl, coverAt: Date.now() };
+        });
+        patchNodes(patches, (n) => !n.coverUrl);
+        recordTopicMeta(metas);
+      }).then(() => {
+        // Sans photo dans le sujet : on ne redemande pas avant COVER_TTL_MS.
+        const misses: Record<string, TopicMeta> = {};
+        needCovers.forEach((n) => { if (!found.has(n.id)) misses[n.id] = { coverAt: Date.now() }; });
+        if (Object.keys(misses).length > 0) recordTopicMeta(misses);
+      });
+    }
+
+    const needStats = series.filter((n) => {
+      const statsAt = Math.max(n.statsAt ?? 0, topicMetaRef.current[n.id]?.statsAt ?? 0);
+      return now - statsAt > STATS_TTL_MS && !statsRequestedRef.current.has(n.id);
+    });
+    if (needStats.length > 0) {
+      needStats.forEach((n) => statsRequestedRef.current.add(n.id));
+      void fetchTopicStats(token, needStats, (stats) => {
+        const statsAt = Date.now();
+        const patches: Record<string, Partial<VkNode>> = {};
+        Object.entries(stats).forEach(([id, st]) => { patches[id] = { ...st, statsAt }; });
+        patchNodes(patches);
+        recordTopicMeta(patches as Record<string, TopicMeta>);
+      });
+    }
+  }, [currentFolder?.id, rawCurrentNodes, token, isTokenInvalid, topicMetaLoaded]);
 
   const currentNodes = useMemo(() => {
     const q = normalizeText(debouncedQuery);
