@@ -201,6 +201,7 @@ type FolderRowProps = {
   onPress: (node: VkNode) => void | Promise<void>;
   /** 1 à 5 étoiles selon les J'aime, par rapport aux autres séries du dossier. */
   stars?: number;
+  showDate: boolean;
   language: Language;
 };
 
@@ -211,7 +212,7 @@ const isRecent = (unixSeconds: number) => Date.now() - unixSeconds * 1000 < 7 * 
 type SortMode = "name" | "likes" | "date";
 const NEXT_SORT: Record<SortMode, SortMode> = { name: "likes", likes: "date", date: "name" };
 
-const FolderRow = memo<FolderRowProps>(({ node, palette: p, accent, styles, onPress, stars, language }) => {
+const FolderRow = memo<FolderRowProps>(({ node, palette: p, accent, styles, onPress, stars, showDate, language }) => {
   const handlePress = useCallback(() => void onPress(node), [node, onPress]);
   const iconName = node.type === "category" ? "albums" : "folder-open";
 
@@ -245,7 +246,7 @@ const FolderRow = memo<FolderRowProps>(({ node, palette: p, accent, styles, onPr
             </Text>
           </View>
         )}
-        {node.updated ? (
+        {showDate && node.updated ? (
           <View style={styles.folderRowDate}>
             <Ionicons name="time-outline" size={13} color={isRecent(node.updated) ? accent.accentBright : p.subtle} />
             <Text style={[styles.folderRowDateText, isRecent(node.updated) && { color: accent.accentBright }]} numberOfLines={1}>
@@ -496,20 +497,23 @@ export const HomeScreen: React.FC<{ isActive?: boolean, onNavigate?: (tab: TabId
     () => uniqueDisplayNodes.filter((n: VkNode) => n.type !== "file"),
     [uniqueDisplayNodes],
   );
-  const hasLikes = rawFolderNodes.some((n) => n.likes !== undefined);
+  // Les genres d'une catégorie racine ne sont pas des séries : ni étoiles, ni date, ni tri.
+  const showSeriesStats = !isSearching && navPath[navPath.length - 1]?.type !== "category";
+  const hasLikes = showSeriesStats && rawFolderNodes.some((n) => n.likes !== undefined);
   const folderNodes = useMemo(() => {
     // Séries sans valeur connue à la fin, dans leur ordre d'origine (tri stable).
+    if (!showSeriesStats) return rawFolderNodes;
     if (sortMode === "likes") return [...rawFolderNodes].sort((a, b) => (b.likes ?? -1) - (a.likes ?? -1));
     if (sortMode === "date") return [...rawFolderNodes].sort((a, b) => (b.updated ?? -1) - (a.updated ?? -1));
     return rawFolderNodes;
-  }, [rawFolderNodes, sortMode]);
+  }, [rawFolderNodes, sortMode, showSeriesStats]);
 
   // Étoiles relatives au dossier : 5 pour le cinquième des séries les plus aimées,
   // 1 pour le cinquième le moins aimé.
   const starsById = useMemo(() => {
     const likes = rawFolderNodes.map((n) => n.likes).filter((l): l is number => l !== undefined).sort((a, b) => a - b);
     const map = new Map<string, number>();
-    if (likes.length === 0) return map;
+    if (!showSeriesStats || likes.length === 0) return map;
     rawFolderNodes.forEach((n) => {
       if (n.likes === undefined) return;
       let below = 0;
@@ -517,7 +521,7 @@ export const HomeScreen: React.FC<{ isActive?: boolean, onNavigate?: (tab: TabId
       map.set(n.id, n.likes === 0 ? 1 : Math.min(5, 1 + Math.floor((below / likes.length) * 5)));
     });
     return map;
-  }, [rawFolderNodes]);
+  }, [rawFolderNodes, showSeriesStats]);
   const fileNodes = useMemo(
     () => uniqueDisplayNodes.filter((n: VkNode) => n.type === "file"),
     [uniqueDisplayNodes],
@@ -576,7 +580,7 @@ export const HomeScreen: React.FC<{ isActive?: boolean, onNavigate?: (tab: TabId
       return (
         <View style={[styles.folderGridRow, item.isLast && styles.folderGridRowLast]}>
           {item.nodes.map((node) => (
-            <FolderRow key={node.id} node={node} palette={p} accent={accent} styles={styles} onPress={openNode} stars={starsById.get(node.id)} language={language} />
+            <FolderRow key={node.id} node={node} palette={p} accent={accent} styles={styles} onPress={openNode} stars={starsById.get(node.id)} showDate={showSeriesStats} language={language} />
           ))}
         </View>
       );
