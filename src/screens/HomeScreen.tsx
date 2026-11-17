@@ -551,7 +551,7 @@ export const HomeScreen: React.FC<{ isActive?: boolean, onNavigate?: (tab: TabId
   const currentFolderId = navPath[navPath.length - 1]?.id;
   useEffect(() => {
     listRef.current?.scrollToOffset({ offset: 0, animated: false });
-  }, [currentFolderId]);
+  }, [currentFolderId, sortByLikes]);
 
   const openLibrary = useCallback(() => onNavigate?.("library"), [onNavigate]);
 
