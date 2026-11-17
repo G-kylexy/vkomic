@@ -497,8 +497,8 @@ export const HomeScreen: React.FC<{ isActive?: boolean, onNavigate?: (tab: TabId
     () => uniqueDisplayNodes.filter((n: VkNode) => n.type !== "file"),
     [uniqueDisplayNodes],
   );
-  // Les genres d'une catégorie racine ne sont pas des séries : ni étoiles, ni date, ni tri.
-  const showSeriesStats = !isSearching && navPath[navPath.length - 1]?.type !== "category";
+  // Racine : catégories ; 1er niveau : genres. Ni étoiles, ni date, ni tri avant le 2e niveau.
+  const showSeriesStats = !isSearching && navPath.length >= 2;
   const hasLikes = showSeriesStats && rawFolderNodes.some((n) => n.likes !== undefined);
   const folderNodes = useMemo(() => {
     // Séries sans valeur connue à la fin, dans leur ordre d'origine (tri stable).

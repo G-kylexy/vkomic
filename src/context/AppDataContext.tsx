@@ -1187,8 +1187,8 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({
   const coverRequestedRef = useRef(new Set<string>());
   const statsRequestedRef = useRef(new Set<string>());
   useEffect(() => {
-    // Dans une catégorie racine, les dossiers sont des genres (sujets d'index), pas des séries.
-    if (!topicMetaLoaded || !currentFolder || currentFolder.type === "category") return;
+    // Racine : catégories ; 1er niveau : genres (sujets d'index). Les séries commencent au 2e niveau.
+    if (!topicMetaLoaded || navPath.length < 2) return;
     const now = Date.now();
     const series = rawCurrentNodes.filter((n) => n.type !== "file" && n.vkTopicId);
     if (series.length === 0) return;
