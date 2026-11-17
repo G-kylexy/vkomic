@@ -195,6 +195,8 @@ export type Translations = {
     errorAccountBlocked: string;
     errorAppNotApproved: string;
     results: string;
+    sortByName: string;
+    sortByLikes: string;
   };
 };
 
@@ -414,6 +416,8 @@ const translations: Record<Language, Translations> = {
       errorAppNotApproved:
         "Cette fonctionnalité n'est pas encore disponible pour Vkomic sur VK.",
       results: "résultats",
+      sortByName: "A → Z",
+      sortByLikes: "Plébiscitées",
     },
   },
   en: {
@@ -625,6 +629,8 @@ const translations: Record<Language, Translations> = {
       errorAppNotApproved:
         "This feature isn't available for Vkomic on VK yet.",
       results: "results",
+      sortByName: "A → Z",
+      sortByLikes: "Most liked",
     },
   },
   ru: {
@@ -838,6 +844,8 @@ const translations: Record<Language, Translations> = {
       errorAppNotApproved:
         "Эта функция пока недоступна для Vkomic на стороне VK.",
       results: "результатов",
+      sortByName: "А → Я",
+      sortByLikes: "Популярные",
     },
   },
 };
@@ -868,6 +876,12 @@ export const formatDownloadsCount = (count: number, language: Language): string 
   if (language === "en") return `${count} ${count === 1 ? "download" : "downloads"}`;
   if (language === "ru") return `${count} ${ruPlural(count, "загрузка", "загрузки", "загрузок")}`;
   return `${count} ${count > 1 ? "téléchargements" : "téléchargement"}`;
+};
+
+export const formatMessagesCount = (count: number, language: Language): string => {
+  if (language === "en") return `${count} ${count === 1 ? "message" : "messages"}`;
+  if (language === "ru") return `${count} ${ruPlural(count, "сообщение", "сообщения", "сообщений")}`;
+  return `${count} ${count > 1 ? "messages" : "message"}`;
 };
 
 export const getT = (language: Language): Translations =>

@@ -766,6 +766,45 @@ export const fetchTopicCovers = async (
   }
 };
 
+export type TopicStats = { likes: number; messages: number };
+
+/**
+ * Popularité des séries : total des J'aime sur les 100 premiers messages de chaque
+ * sujet (là où les tomes sont postés) et nombre total de messages. 25 sujets par
+ * appel execute ; seuls les compteurs reviennent, pas le texte des messages.
+ * onBatch reçoit { idDuNoeud: stats } après chaque lot.
+ */
+export const fetchTopicStats = async (
+  token: string,
+  nodes: VkNode[],
+  onBatch: (stats: Record<string, TopicStats>) => void,
+): Promise<void> => {
+  const topics = nodes.filter((n) => n.vkGroupId && n.vkTopicId);
+  for (let i = 0; i < topics.length; i += 25) {
+    const batch = topics.slice(i, i + 25);
+    const vars = batch
+      .map((n, k) => `var r${k}=API.board.getComments({group_id:${n.vkGroupId},topic_id:${n.vkTopicId},count:100,need_likes:1});`)
+      .join("");
+    const result = batch.map((_, k) => `[r${k}.count,r${k}.items@.likes]`).join(",");
+    const url = `https://api.vk.ru/method/execute?v=${API_VERSION}&code=${encodeURIComponent(`${vars}return [${result}];`)}`;
+    const stats: Record<string, TopicStats> = {};
+    try {
+      const data = await executeRequest<any>(url, token);
+      if (!Array.isArray(data?.response)) continue;
+      data.response.forEach((entry: any, index: number) => {
+        if (!Array.isArray(entry)) return; // sujet supprimé ou fermé
+        const likes = (Array.isArray(entry[1]) ? entry[1] : [])
+          .reduce((sum: number, l: any) => sum + (Number(l?.count) || 0), 0);
+        stats[batch[index].id] = { likes, messages: Number(entry[0]) || 0 };
+      });
+    } catch (error) {
+      logWarn("VK stats batch failed.", error);
+    }
+    if (Object.keys(stats).length > 0) onBatch(stats);
+    if (i + 25 < topics.length) await sleep(400); // reste sous la limite de 3 requêtes/s
+  }
+};
+
 /** Jaquette d'un dossier : celle de son premier fichier qui en a une. */
 const firstCover = (children: VkNode[]): string | undefined =>
   children.find((c) => c.coverUrl)?.coverUrl;

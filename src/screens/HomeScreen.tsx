@@ -1,4 +1,4 @@
-import { useMemo, memo, useCallback, useEffect, useRef } from "react";
+import { useMemo, memo, useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Platform,
@@ -18,7 +18,7 @@ import { LinearGradient } from "expo-linear-gradient";
 import { FlashList, FlashListRef } from "@shopify/flash-list";
 
 import { TabId } from "../components/BottomNav";
-import { getT, formatFilesCount, formatResultsCount } from "../i18n";
+import { getT, formatFilesCount, formatResultsCount, formatMessagesCount, Language } from "../i18n";
 import { useAppData, useDownloads } from "../context/AppDataContext";
 import { useVk } from "../context/VkContext";
 import { useVkSignIn } from "../hooks/useVkSignIn";
@@ -80,6 +80,8 @@ const stylesWithPalette = (p: typeof defaultPalette, a: AccentType, screenWidth:
     breadcrumbInner: { flexDirection: "row", alignItems: "center", paddingRight: spacing.sm },
     crumb: { flexDirection: "row", alignItems: "center", gap: 6, marginRight: 8, flexShrink: 0, backgroundColor: `${p.surface}`, paddingHorizontal: 12, paddingVertical: 10, borderRadius: radius.md, borderWidth: 1, borderColor: `${p.border}50`, minHeight: 40 },
     crumbText: { color: p.muted, fontSize: 14, fontWeight: "700" },
+    sortPill: { flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0, backgroundColor: p.surface, paddingHorizontal: 12, paddingVertical: 10, borderRadius: radius.md, borderWidth: 1, borderColor: `${p.border}50`, minHeight: 40 },
+    sortPillActive: { backgroundColor: `${a.accent}25`, borderColor: `${a.accent}80` },
     container: { flex: 1 },
     content: { paddingHorizontal: spacing.lg },
     listHeader: { gap: spacing.xs, paddingBottom: spacing.xs },
@@ -116,7 +118,10 @@ const stylesWithPalette = (p: typeof defaultPalette, a: AccentType, screenWidth:
     },
     folderRowIcon: { width: 44, height: 44, borderRadius: radius.md, backgroundColor: `${a.accent}15`, borderWidth: 1, borderColor: `${a.accent}30`, alignItems: "center", justifyContent: "center" },
     folderRowChevron: { display: isTablet ? "none" : "flex" },
-    folderRowTitle: { flex: 1, color: p.text, fontSize: isTablet ? 14 : 16, fontWeight: "900" },
+    folderRowText: { flex: 1, gap: 6 },
+    folderRowStars: { flexDirection: "row", alignItems: "center", gap: 2 },
+    folderRowStats: { color: p.muted, fontSize: 12, fontWeight: "700", marginLeft: 6 },
+    folderRowTitle: { color: p.text, fontSize: isTablet ? 14 : 16, fontWeight: "900" },
     searchCountRow: { flexDirection: "row", alignItems: "center", gap: 4, marginBottom: spacing.xs },
     searchCountText: { color: a.accentBright, fontSize: 11, fontWeight: "800", textTransform: "uppercase" },
     fileBoxTop: {
@@ -192,9 +197,14 @@ type FolderRowProps = {
   accent: AccentType;
   styles: ReturnType<typeof stylesWithPalette>;
   onPress: (node: VkNode) => void | Promise<void>;
+  /** 1 à 5 étoiles selon les J'aime, par rapport aux autres séries du dossier. */
+  stars?: number;
+  language: Language;
 };
 
-const FolderRow = memo<FolderRowProps>(({ node, palette: p, accent, styles, onPress }) => {
+const STAR_COLOR = "#F5B301";
+
+const FolderRow = memo<FolderRowProps>(({ node, palette: p, accent, styles, onPress, stars, language }) => {
   const handlePress = useCallback(() => void onPress(node), [node, onPress]);
   const iconName = node.type === "category" ? "albums" : "folder-open";
 
@@ -216,7 +226,19 @@ const FolderRow = memo<FolderRowProps>(({ node, palette: p, accent, styles, onPr
           <Ionicons name={iconName as any} size={20} color={accent.accentBright} />
         </View>
       )}
-      <Text style={styles.folderRowTitle} numberOfLines={2}>{node.title}</Text>
+      <View style={styles.folderRowText}>
+        <Text style={styles.folderRowTitle} numberOfLines={2}>{node.title}</Text>
+        {stars !== undefined && node.likes !== undefined && (
+          <View style={styles.folderRowStars} accessibilityLabel={`${stars} / 5`}>
+            {[1, 2, 3, 4, 5].map((i) => (
+              <Ionicons key={i} name={i <= stars ? "star" : "star-outline"} size={13} color={STAR_COLOR} />
+            ))}
+            <Text style={styles.folderRowStats} numberOfLines={1}>
+              {node.likes} ♥ · {formatMessagesCount(node.messages ?? 0, language)}
+            </Text>
+          </View>
+        )}
+      </View>
       {/* Sur tablette, les cartes en grille sont trop étroites pour le chevron */}
       <Ionicons name="chevron-forward" size={16} color={p.subtle} style={styles.folderRowChevron} />
     </Pressable>
@@ -454,10 +476,32 @@ export const HomeScreen: React.FC<{ isActive?: boolean, onNavigate?: (tab: TabId
     });
   }, [displayNodes]);
 
-  const folderNodes = useMemo(
+  const [sortByLikes, setSortByLikes] = useState(false);
+  const rawFolderNodes = useMemo(
     () => uniqueDisplayNodes.filter((n: VkNode) => n.type !== "file"),
     [uniqueDisplayNodes],
   );
+  const hasLikes = rawFolderNodes.some((n) => n.likes !== undefined);
+  const folderNodes = useMemo(() => {
+    if (!sortByLikes) return rawFolderNodes;
+    // Séries sans J'aime connus à la fin, dans leur ordre d'origine (tri stable).
+    return [...rawFolderNodes].sort((a, b) => (b.likes ?? -1) - (a.likes ?? -1));
+  }, [rawFolderNodes, sortByLikes]);
+
+  // Étoiles relatives au dossier : 5 pour le cinquième des séries les plus aimées,
+  // 1 pour le cinquième le moins aimé.
+  const starsById = useMemo(() => {
+    const likes = rawFolderNodes.map((n) => n.likes).filter((l): l is number => l !== undefined).sort((a, b) => a - b);
+    const map = new Map<string, number>();
+    if (likes.length === 0) return map;
+    rawFolderNodes.forEach((n) => {
+      if (n.likes === undefined) return;
+      let below = 0;
+      while (below < likes.length && likes[below] < n.likes) below++;
+      map.set(n.id, n.likes === 0 ? 1 : Math.min(5, 1 + Math.floor((below / likes.length) * 5)));
+    });
+    return map;
+  }, [rawFolderNodes]);
   const fileNodes = useMemo(
     () => uniqueDisplayNodes.filter((n: VkNode) => n.type === "file"),
     [uniqueDisplayNodes],
@@ -516,7 +560,7 @@ export const HomeScreen: React.FC<{ isActive?: boolean, onNavigate?: (tab: TabId
       return (
         <View style={[styles.folderGridRow, item.isLast && styles.folderGridRowLast]}>
           {item.nodes.map((node) => (
-            <FolderRow key={node.id} node={node} palette={p} accent={accent} styles={styles} onPress={openNode} />
+            <FolderRow key={node.id} node={node} palette={p} accent={accent} styles={styles} onPress={openNode} stars={starsById.get(node.id)} language={language} />
           ))}
         </View>
       );
@@ -562,7 +606,7 @@ export const HomeScreen: React.FC<{ isActive?: boolean, onNavigate?: (tab: TabId
       </View>
     );
   }, [
-    styles, p, accent, t, language, openNode, fileNodes, isAnyFileActive, findDownloadState, openLibrary,
+    styles, p, accent, t, language, openNode, starsById, fileNodes, isAnyFileActive, findDownloadState, openLibrary,
     addDownload, pauseDownload, resumeDownload, cancelDownload, cancelAll, downloadAll, setReadingFile,
   ]);
 
@@ -632,6 +676,21 @@ export const HomeScreen: React.FC<{ isActive?: boolean, onNavigate?: (tab: TabId
             );
           })}
         </ScrollView>
+        {hasLikes && (
+          <TouchableOpacity
+            style={[styles.sortPill, sortByLikes && styles.sortPillActive]}
+            onPress={() => setSortByLikes((v) => !v)}
+            hitSlop={8}
+            activeOpacity={0.6}
+            accessibilityRole="button"
+            accessibilityState={{ selected: sortByLikes }}
+          >
+            <Ionicons name={sortByLikes ? "heart" : "text-outline"} size={16} color={sortByLikes ? accent.accentBright : p.muted} />
+            <Text style={[styles.crumbText, sortByLikes && { color: accent.accentBright }]}>
+              {sortByLikes ? t.browser.sortByLikes : t.browser.sortByName}
+            </Text>
+          </TouchableOpacity>
+        )}
       </View>
 
       <View style={styles.searchBarContainer}>

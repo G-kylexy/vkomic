@@ -4,7 +4,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as FileSystem from "expo-file-system/legacy";
 import ReactNativeBlobUtil from "react-native-blob-util";
 
-import { expandNodesStructure, fetchTopicCovers, fetchNodeContent, fetchRootIndex, fetchFolderTreeUpToDepth, getDocumentDownloadUrl } from "../services/vk-service";
+import { expandNodesStructure, fetchTopicCovers, fetchTopicStats, fetchNodeContent, fetchRootIndex, fetchFolderTreeUpToDepth, getDocumentDownloadUrl } from "../services/vk-service";
 import * as FolderService from "../services/FolderService";
 import * as NativeNotification from "../services/NativeNotification";
 import { nativeDownload } from "../services/NativeDownload";
@@ -1122,6 +1122,29 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({
   const currentFolder = navPath.length > 0 ? navPath[navPath.length - 1] : null;
   const rawCurrentNodes = (currentFolder?.children ?? syncedData ?? []) as VkNode[];
 
+  /**
+   * Applique des champs à des nœuds de l'arbre et du chemin, par id. Ne recrée que
+   * les nœuds modifiés et leurs parents (l'arbre compte des milliers de séries).
+   */
+  const patchNodes = (
+    patches: Record<string, Partial<VkNode>>,
+    accept: (n: VkNode) => boolean = () => true,
+  ) => {
+    const apply = (nodes: VkNode[]): VkNode[] => {
+      let changed = false;
+      const next = nodes.map((n) => {
+        const patch = patches[n.id] && accept(n) ? patches[n.id] : undefined;
+        const children = n.children ? apply(n.children) : n.children;
+        if (!patch && children === n.children) return n;
+        changed = true;
+        return { ...n, ...patch, children };
+      });
+      return changed ? next : nodes;
+    };
+    setSyncedData((prev) => (prev ? apply(prev) : prev));
+    setNavPath((prev) => apply(prev));
+  };
+
   // Jaquettes des séries affichées mais pas encore ouvertes, demandées une seule fois.
   const coverRequestedRef = useRef(new Set<string>());
   useEffect(() => {
@@ -1133,21 +1156,22 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({
     missing.forEach((n) => coverRequestedRef.current.add(n.id));
     // Pas d'annulation : appliquer les jaquettes après avoir quitté le dossier est sans risque.
     void fetchTopicCovers(token, missing, (covers) => {
-      // Ne recrée que les nœuds modifiés et leurs parents (l'arbre compte des milliers de séries).
-      const withCovers = (nodes: VkNode[]): VkNode[] => {
-        let changed = false;
-        const next = nodes.map((n) => {
-          const cover = !n.coverUrl ? covers[n.id] : undefined;
-          const children = n.children ? withCovers(n.children) : n.children;
-          if (!cover && children === n.children) return n;
-          changed = true;
-          return { ...n, ...(cover ? { coverUrl: cover } : {}), children };
-        });
-        return changed ? next : nodes;
-      };
-      setSyncedData((prev) => (prev ? withCovers(prev) : prev));
-      setNavPath((prev) => withCovers(prev));
+      const patches: Record<string, Partial<VkNode>> = {};
+      Object.entries(covers).forEach(([id, coverUrl]) => { patches[id] = { coverUrl }; });
+      patchNodes(patches, (n) => !n.coverUrl);
     });
+  }, [currentFolder?.id, rawCurrentNodes, token, isTokenInvalid]);
+
+  // J'aime et nombre de messages des séries affichées (étoiles et tri « plébiscitées »).
+  const statsRequestedRef = useRef(new Set<string>());
+  useEffect(() => {
+    if (!token || isTokenInvalid || !currentFolder) return;
+    const missing = rawCurrentNodes.filter((n) =>
+      n.type !== "file" && n.vkTopicId && n.likes === undefined && !statsRequestedRef.current.has(n.id)
+    );
+    if (missing.length === 0) return;
+    missing.forEach((n) => statsRequestedRef.current.add(n.id));
+    void fetchTopicStats(token, missing, (stats) => patchNodes(stats));
   }, [currentFolder?.id, rawCurrentNodes, token, isTokenInvalid]);
 
   const currentNodes = useMemo(() => {

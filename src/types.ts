@@ -18,6 +18,8 @@ export interface VkNode {
   count?: number; // Compat PC: compteur enfants
   path?: string; // Chemin local du fichier telecharge
   coverUrl?: string; // Jaquette VK : aperçu du document ou photo postée avec lui
+  likes?: number; // Série : total des J'aime sur les messages du sujet VK
+  messages?: number; // Série : nombre de messages du sujet VK
 }
 
 export type VkConnectionStatus = {
