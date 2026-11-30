@@ -19,7 +19,6 @@ import java.io.File
 import java.io.FileNotFoundException
 import java.io.FileOutputStream
 import java.io.InputStream
-import java.io.RandomAccessFile
 import java.util.Locale
 import java.util.zip.ZipFile
 import java.util.concurrent.ConcurrentHashMap
@@ -181,7 +180,7 @@ class PdfPageExtractorModule(private val reactContext: ReactApplicationContext) 
     private fun openCbr(uri: String, docId: String): PageSource {
         val unpackPrefix = File(getCacheDir(), "${docId}_cbr")
         if (!uri.startsWith("content://")) {
-            return CbrPageSource(RandomAccessFile(localFile(uri), "r"), null, unpackPrefix)
+            return openArchiveFile(localFile(uri), unpackPrefix)
         }
 
         val contentUri = Uri.parse(uri)
@@ -189,7 +188,7 @@ class PdfPageExtractorModule(private val reactContext: ReactApplicationContext) 
         val pfd = reactContext.contentResolver.openFileDescriptor(contentUri, "r")
             ?: throw FileNotFoundException("File not found: $uri")
         try {
-            val source = CbrPageSource(RandomAccessFile(descriptorPath(pfd), "r"), pfd, unpackPrefix)
+            val source = openArchiveFromDescriptor(pfd, unpackPrefix)
             copy.delete()
             return source
         } catch (e: NoPagesException) {
@@ -202,7 +201,7 @@ class PdfPageExtractorModule(private val reactContext: ReactApplicationContext) 
         reactContext.contentResolver.openInputStream(contentUri)?.use { input ->
             FileOutputStream(copy).use { output -> input.copyTo(output) }
         } ?: throw FileNotFoundException("File not found: $uri")
-        return CbrPageSource(RandomAccessFile(copy, "r"), null, unpackPrefix)
+        return openArchiveFile(copy, unpackPrefix)
     }
 
     /**
@@ -217,7 +216,8 @@ class PdfPageExtractorModule(private val reactContext: ReactApplicationContext) 
         val pfd = reactContext.contentResolver.openFileDescriptor(contentUri, "r")
             ?: throw FileNotFoundException("File not found: $uri")
         try {
-            val source = CbzPageSource(openZipFromDescriptor(pfd), pfd)
+            // 7-Zip reads zips too, straight from the descriptor.
+            val source = openArchiveFromDescriptor(pfd, File(getCacheDir(), "${uri.hashCode()}_zip"))
             copy.delete()
             return source
         } catch (e: NoPagesException) {

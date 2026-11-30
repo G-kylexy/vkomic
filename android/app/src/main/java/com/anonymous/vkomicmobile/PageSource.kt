@@ -11,18 +11,25 @@ import net.sf.sevenzipjbinding.ExtractAskMode
 import net.sf.sevenzipjbinding.ExtractOperationResult
 import net.sf.sevenzipjbinding.IArchiveExtractCallback
 import net.sf.sevenzipjbinding.IInArchive
+import net.sf.sevenzipjbinding.IInStream
+import net.sf.sevenzipjbinding.ISeekableStream
 import net.sf.sevenzipjbinding.ISequentialOutStream
 import net.sf.sevenzipjbinding.PropID
 import net.sf.sevenzipjbinding.SevenZip
+import net.sf.sevenzipjbinding.SevenZipException
 import net.sf.sevenzipjbinding.impl.RandomAccessFileInStream
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
 import java.util.Locale
 import java.util.zip.ZipFile
 import kotlin.math.abs
@@ -209,18 +216,20 @@ class CbzPageSource(
 }
 
 /**
- * A .cbr: a RAR archive of images (RAR4 or RAR5), read through 7-Zip. Pages of
- * a solid archive can only be unpacked from its start, so those are all
- * unpacked to the cache in one pass, the first time a page is asked for.
+ * An archive of images read through 7-Zip: RAR (RAR4 or RAR5) or zip, whatever
+ * its extension. Pages of a solid archive can only be unpacked from its start,
+ * so those are all unpacked to the cache in one pass, the first time a page is
+ * asked for.
  */
-class CbrPageSource(
-    private val raf: RandomAccessFile,
+class ArchivePageSource(
+    private val inStream: IInStream,
     private val pfd: ParcelFileDescriptor?,
     /** Prefix of the files a solid archive is unpacked to. */
     private val unpackPrefix: File,
+    /** False: pages of a solid archive are unpacked one by one (enough for a cover). */
+    private val unpackSolid: Boolean = true,
 ) : ImagePageSource() {
 
-    private val inStream = RandomAccessFileInStream(raf)
     private val archive: IInArchive
     /** Archive item index of each page, in reading order. */
     private val items: List<Int>
@@ -256,7 +265,7 @@ class CbrPageSource(
     private fun unpackedFile(index: Int) = File(unpackPrefix.path + "_$index")
 
     override fun openPage(index: Int): InputStream {
-        if (solid) {
+        if (solid && unpackSolid) {
             if (unpackedFile(index).length() == 0L) unpackAll()
             return unpackedFile(index).inputStream()
         }
@@ -330,6 +339,49 @@ fun isRarHeader(header: ByteArray, length: Int): Boolean =
         header[4] == 0x1A.toByte() && header[5] == 0x07.toByte()
 
 /** The file behind a descriptor, opened again without copying it, when the system allows. */
-fun descriptorPath(pfd: ParcelFileDescriptor): File = File("/proc/self/fd/${pfd.fd}")
+/**
+ * 7-Zip input read straight from an open file descriptor. Opening the
+ * descriptor again by its /proc path is refused for shared storage
+ * (EACCES), and copying a 300 MB album first is slow.
+ */
+class ChannelInStream(private val pfd: ParcelFileDescriptor) : IInStream {
+    private val input = FileInputStream(pfd.fileDescriptor)
+    private val channel: FileChannel = input.channel
 
-fun openZipFromDescriptor(pfd: ParcelFileDescriptor): ZipFile = ZipFile(descriptorPath(pfd))
+    override fun seek(offset: Long, seekOrigin: Int): Long {
+        try {
+            val base = when (seekOrigin) {
+                ISeekableStream.SEEK_SET -> 0L
+                ISeekableStream.SEEK_CUR -> channel.position()
+                ISeekableStream.SEEK_END -> channel.size()
+                else -> throw SevenZipException("Bad seek origin $seekOrigin")
+            }
+            channel.position(base + offset)
+            return channel.position()
+        } catch (e: IOException) {
+            throw SevenZipException("Seek failed", e)
+        }
+    }
+
+    override fun read(data: ByteArray): Int {
+        try {
+            if (data.isEmpty()) return 0
+            val n = channel.read(ByteBuffer.wrap(data))
+            return if (n < 0) 0 else n
+        } catch (e: IOException) {
+            throw SevenZipException("Read failed", e)
+        }
+    }
+
+    override fun close() {
+        input.close()
+    }
+}
+
+/** Opens an archive from a SAF descriptor without copying it; the source owns [pfd]. */
+fun openArchiveFromDescriptor(pfd: ParcelFileDescriptor, unpackPrefix: File, unpackSolid: Boolean = true): ArchivePageSource =
+    ArchivePageSource(ChannelInStream(pfd), pfd, unpackPrefix, unpackSolid)
+
+/** Opens an archive file through 7-Zip. */
+fun openArchiveFile(file: File, unpackPrefix: File): ArchivePageSource =
+    ArchivePageSource(RandomAccessFileInStream(RandomAccessFile(file, "r")), null, unpackPrefix)
