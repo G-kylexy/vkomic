@@ -349,9 +349,9 @@ class NativeDownloadModule(private val reactContext: ReactApplicationContext) : 
         val dir = File(reactApplicationContext.cacheDir, "folder_covers").apply { mkdirs() }
         val target = File(dir, "${key}_w$width.jpg")
         if (target.length() > 0) return "file://${target.absolutePath}"
-        // ".v2": failures recorded before albums were told apart by their content
-        // (a RAR named .cbz) are retried.
-        val failed = File(target.path + ".failed.v2")
+        // ".v3": failures recorded before archives were read from their content
+        // and straight from their descriptor (a RAR named .cbz) are retried.
+        val failed = File(target.path + ".failed.v3")
         if (failed.exists() && System.currentTimeMillis() - failed.lastModified() < FAILED_COVER_TTL_MS) {
             return null
         }
@@ -372,6 +372,7 @@ class NativeDownloadModule(private val reactContext: ReactApplicationContext) : 
                 else -> renderPdfCover(albumUri, width)
             }
         } catch (e: Throwable) {
+            android.util.Log.w("NativeDownload", "No cover for $name", e)
             null
         } ?: return null
         val saved = saveCover(bitmap, target)
