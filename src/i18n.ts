@@ -77,12 +77,6 @@ export type Translations = {
     switchTo: string;
     deleteTitle: string;
     deleteMsg: string;
-    myComics: string;
-    allComics: string;
-    emptyMine: string;
-    emptyMineSubtitle: string;
-    addToLibrary: string;
-    removeFromLibrary: string;
     pageProgress: string;
     finished: string;
   };
@@ -360,19 +354,13 @@ const translations: Record<Language, Translations> = {
     profiles: {
       mainName: "Principal",
       title: "Profils",
-      hint: "Chaque profil a sa propre bibliothèque et sa progression de lecture. Le compte VK, les paramètres, l'actualisation et les fichiers sont ceux du profil principal.",
+      hint: "Chaque profil a sa propre progression de lecture. La bibliothèque, le compte VK, les paramètres et l'actualisation sont communs.",
       addPlaceholder: "Nom du nouveau profil",
       add: "Ajouter",
       active: "Actif",
       switchTo: "Passer sur {name}",
       deleteTitle: "Supprimer le profil",
-      deleteMsg: "Supprimer {name} ? Sa bibliothèque et sa progression de lecture seront effacées. Les fichiers téléchargés restent.",
-      myComics: "Mes BD",
-      allComics: "Tout le dossier",
-      emptyMine: "Ta bibliothèque est vide",
-      emptyMineSubtitle: "Télécharge une BD, ou ajoute-en une déjà présente depuis « Tout le dossier ».",
-      addToLibrary: "Ajouter à ma bibliothèque",
-      removeFromLibrary: "Retirer de ma bibliothèque",
+      deleteMsg: "Supprimer {name} ? Sa progression de lecture sera effacée. Les fichiers téléchargés restent.",
       pageProgress: "Page {page}/{total}",
       finished: "Terminé",
     },
@@ -593,19 +581,13 @@ const translations: Record<Language, Translations> = {
     profiles: {
       mainName: "Main",
       title: "Profiles",
-      hint: "Each profile has its own library and reading progress. The VK account, settings, refresh and files are the main profile's.",
+      hint: "Each profile has its own reading progress. The library, VK account, settings and refresh are shared.",
       addPlaceholder: "New profile name",
       add: "Add",
       active: "Active",
       switchTo: "Switch to {name}",
       deleteTitle: "Delete profile",
-      deleteMsg: "Delete {name}? Its library and reading progress will be erased. Downloaded files stay.",
-      myComics: "My comics",
-      allComics: "Whole folder",
-      emptyMine: "Your library is empty",
-      emptyMineSubtitle: "Download a comic, or add one that is already here from “Whole folder”.",
-      addToLibrary: "Add to my library",
-      removeFromLibrary: "Remove from my library",
+      deleteMsg: "Delete {name}? Its reading progress will be erased. Downloaded files stay.",
       pageProgress: "Page {page}/{total}",
       finished: "Finished",
     },
@@ -824,19 +806,13 @@ const translations: Record<Language, Translations> = {
     profiles: {
       mainName: "Основной",
       title: "Профили",
-      hint: "У каждого профиля своя библиотека и прогресс чтения. Аккаунт VK, настройки, обновление и файлы общие с основным профилем.",
+      hint: "У каждого профиля свой прогресс чтения. Библиотека, аккаунт VK, настройки и обновление общие.",
       addPlaceholder: "Имя нового профиля",
       add: "Добавить",
       active: "Активен",
       switchTo: "Переключиться на {name}",
       deleteTitle: "Удалить профиль",
-      deleteMsg: "Удалить {name}? Его библиотека и прогресс чтения будут стерты. Скачанные файлы останутся.",
-      myComics: "Мои комиксы",
-      allComics: "Вся папка",
-      emptyMine: "Ваша библиотека пуста",
-      emptyMineSubtitle: "Скачайте комикс или добавьте уже скачанный из раздела «Вся папка».",
-      addToLibrary: "Добавить в мою библиотеку",
-      removeFromLibrary: "Убрать из моей библиотеки",
+      deleteMsg: "Удалить {name}? Его прогресс чтения будет стерт. Скачанные файлы останутся.",
       pageProgress: "Стр. {page}/{total}",
       finished: "Прочитано",
     },

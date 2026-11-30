@@ -13,7 +13,6 @@ import { getT } from "../i18n";
 import { describeVkError } from "../services/vk-errors";
 import { DownloadItem, VkNode } from "../types";
 import { useVk } from "./VkContext";
-import { useProfiles } from "./ProfileContext";
 
 type AppDataContextType = {
   syncedData: VkNode[] | null;
@@ -191,18 +190,6 @@ const safeFilename = (value: string) =>
     .trim()
     .slice(0, 120);
 
-const downloadExtension = (title: string, extension?: string) =>
-  extension?.replace(/^\./, "").toLowerCase() ||
-  title.match(/\.([a-z0-9]{2,5})$/i)?.[1]?.toLowerCase() ||
-  "pdf";
-
-/** Nom du fichier écrit dans le dossier de téléchargement (Android). */
-const downloadFileName = (title: string, extension?: string) => {
-  const ext = `.${downloadExtension(title, extension)}`;
-  const fileName = safeFilename(title);
-  return fileName.toLowerCase().endsWith(ext) ? fileName : `${fileName}${ext}`;
-};
-
 const ensureDir = async (uri: string) => {
   try {
     if (!uri) return;
@@ -296,7 +283,6 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({
   children,
 }) => {
   const { token, groupId, topicId, language, setStatus, autoSync, isReady, downloadPath, status } = useVk();
-  const { addToLibrary } = useProfiles();
 
 
   // Vérifier si le token est invalide (error_code 5)
@@ -561,8 +547,14 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({
 
     const downloadUrl = await resolveDownloadUrl(item);
 
-    const normalizedExtension = downloadExtension(item.title, item.extension);
-    const fileName = downloadFileName(item.title, item.extension);
+    const normalizedExtension = item.extension?.replace(/^\./, "").toLowerCase() ||
+      item.title.match(/\.([a-z0-9]{2,5})$/i)?.[1]?.toLowerCase() ||
+      "pdf";
+    const ext = `.${normalizedExtension}`;
+    let fileName = safeFilename(item.title);
+    if (!fileName.toLowerCase().endsWith(ext.toLowerCase())) {
+      fileName = `${fileName}${ext}`;
+    }
     const mimeTypes: Record<string, string> = {
       pdf: "application/pdf",
       cbz: "application/vnd.comicbook+zip",
@@ -1240,10 +1232,6 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({
       setError(t.downloads.errorNoFolder || "Configurez un dossier de téléchargement dans les paramètres");
       return;
     }
-    // La BD entre dans la bibliothèque du profil actif, même si un autre profil
-    // l'a déjà téléchargée : son dossier (ou le fichier seul) en est l'entrée.
-    const subFolder = downloadSubFolder(node);
-    addToLibrary(subFolder || downloadFileName(node.title, node.extension));
     const exists = downloads.find(d => d.url === node.url && (d.status === 'downloading' || d.status === 'pending' || d.status === 'completed' || d.status === 'paused'));
     if (exists) return;
     setError(null);
@@ -1257,7 +1245,7 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({
       vkOwnerId: node.vkOwnerId,
       vkDocId: node.vkDocId,
       vkAccessKey: node.vkAccessKey,
-      subFolder,
+      subFolder: downloadSubFolder(node),
     };
     setDownloads((prev) => [item, ...prev]);
     // Note: On ne notifie plus ici car le DownloadManager affiche sa propre notification avec barre de progression

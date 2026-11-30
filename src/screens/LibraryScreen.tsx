@@ -47,14 +47,10 @@ type LibraryFileRowProps = {
   accentColor: string;
   folderLabel: string;
   progressLabel?: string;
-  // Profil secondaire, racine du dossier : la BD est-elle dans sa bibliothèque ?
-  inLibrary?: boolean;
-  libraryLabel?: string;
   canDelete: boolean;
   onPress: (file: LocalFile) => void;
   onDelete: (file: LocalFile) => void;
   onShare: (file: LocalFile) => void;
-  onToggleLibrary: (file: LocalFile) => void;
 };
 
 const SkeletonRow = React.memo<{ styles: any, palette: typeof defaultPalette }>(({ styles, palette: p }) => {
@@ -119,8 +115,8 @@ const useFolderCover = (file: LocalFile): string | null => {
 };
 
 const LibraryFileRow = React.memo<LibraryFileRowProps>(({
-  file: f, palette: p, styles, accentColor, folderLabel, progressLabel, inLibrary, libraryLabel, canDelete,
-  onPress, onDelete, onShare, onToggleLibrary,
+  file: f, palette: p, styles, accentColor, folderLabel, progressLabel, canDelete,
+  onPress, onDelete, onShare,
 }) => {
   const isGrid = styles.fileContainer.width !== undefined;
   const cover = useFolderCover(f);
@@ -160,16 +156,6 @@ const LibraryFileRow = React.memo<LibraryFileRowProps>(({
             )}
           </View>
         </Pressable>
-        {inLibrary !== undefined && (
-          <Pressable
-            style={({ pressed }) => [styles.deleteBtn, pressed && { opacity: 0.7 }]}
-            hitSlop={8}
-            accessibilityLabel={libraryLabel}
-            onPress={() => onToggleLibrary(f)}
-          >
-            <Ionicons name={inLibrary ? "bookmark" : "bookmark-outline"} size={20} color={p.primaryBright} />
-          </Pressable>
-        )}
         {!f.isDirectory && (
           <View style={styles.actionsRow}>
             <Pressable
@@ -218,10 +204,8 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({ isActive = false }
 
   const { getDownloadDirUri, deleteLocalFile, setReadingFile, readingFile } = useAppData();
   const {
-    profiles, activeProfile, isMainProfile, switchProfile, library, addToLibrary, removeFromLibrary,
+    profiles, activeProfile, isMainProfile, switchProfile,
   } = useProfiles();
-  // Profil secondaire : sa bibliothèque, ou tout le dossier pour y ajouter des BD.
-  const [showAll, setShowAll] = useState(false);
   const [progressByName, setProgressByName] = useState<Record<string, string>>({});
 
   const [files, setFiles] = useState<LocalFile[]>([]);
@@ -282,9 +266,8 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({ isActive = false }
     // The change in dirUri (via rootUri) will trigger the refresh effect below
   }, [rootUri]);
 
-  // Chaque profil arrive sur sa bibliothèque, à la racine.
+  // Changer de profil ramène à la racine de la bibliothèque.
   useEffect(() => {
-    setShowAll(false);
     setCurrentPath([]);
   }, [activeProfile.id]);
 
@@ -648,17 +631,8 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({ isActive = false }
     }
   }, [refresh, dirUri, isActive]);
 
-  const atRoot = currentPath.length === 0;
-  const filterToLibrary = !isMainProfile && !showAll && atRoot;
-  const visibleFiles = useMemo(
-    () => (filterToLibrary ? files.filter((f) => library.has(f.name)) : files),
-    [files, filterToLibrary, library],
-  );
-
-  const onToggleLibrary = useCallback((file: LocalFile) => {
-    if (library.has(file.name)) removeFromLibrary(file.name);
-    else addToLibrary(file.name);
-  }, [library, addToLibrary, removeFromLibrary]);
+  // La bibliothèque est commune à tous les profils.
+  const visibleFiles = files;
 
   // Où en est le profil actif dans chaque PDF affiché ; relu en sortant de la liseuse.
   useEffect(() => {
@@ -698,15 +672,12 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({ isActive = false }
       accentColor={accent.accent}
       folderLabel={t.common.folder}
       progressLabel={progressByName[f.name]}
-      inLibrary={!isMainProfile && atRoot ? library.has(f.name) : undefined}
-      libraryLabel={library.has(f.name) ? t.profiles.removeFromLibrary : t.profiles.addToLibrary}
       canDelete={isMainProfile}
       onPress={onFilePress}
       onDelete={onDeletePress}
       onShare={onSharePress}
-      onToggleLibrary={onToggleLibrary}
     />
-  ), [p, styles, accent, onFilePress, onDeletePress, onSharePress, onToggleLibrary, progressByName, isMainProfile, atRoot, library, t]);
+  ), [p, styles, accent, onFilePress, onDeletePress, onSharePress, progressByName, isMainProfile, t]);
 
   return (
     <View style={styles.container}>
@@ -798,22 +769,6 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({ isActive = false }
           </ScrollView>
         )}
 
-        {!isMainProfile && atRoot && (
-          <View style={styles.segment}>
-            {[false, true].map((all) => (
-              <Pressable
-                key={String(all)}
-                style={[styles.segmentItem, showAll === all && styles.segmentItemActive]}
-                onPress={() => setShowAll(all)}
-              >
-                <Text style={[styles.segmentText, showAll === all && { color: p.text }]}>
-                  {all ? t.profiles.allComics : t.profiles.myComics}
-                </Text>
-              </Pressable>
-            ))}
-          </View>
-        )}
-
         {currentPath.length > 0 && (
           <View style={styles.breadcrumbContainer}>
             <ScrollView
@@ -871,10 +826,10 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({ isActive = false }
                   />
                 </View>
                 <Text style={[styles.emptyText, { fontSize: 16, color: p.text, marginTop: 16 }]}>
-                  {filterToLibrary ? t.profiles.emptyMine : (t.library.empty || "Aucun fichier trouvé")}
+                  {t.library.empty || "Aucun fichier trouvé"}
                 </Text>
                 <Text style={[styles.subtitle, { textAlign: 'center', maxWidth: '80%', marginTop: 8 }]}>
-                  {filterToLibrary ? t.profiles.emptyMineSubtitle : t.library.emptySubtitle}
+                  {t.library.emptySubtitle}
                 </Text>
               </View>
             )
@@ -1130,28 +1085,6 @@ const stylesWithPalette = (p: typeof defaultPalette, a: AccentType, screenWidth:
       borderColor: a.accent,
     },
     chipText: {
-      color: p.muted,
-      fontSize: 13,
-      fontWeight: "800",
-    },
-    segment: {
-      flexDirection: "row",
-      backgroundColor: p.surface,
-      borderRadius: radius.md,
-      borderWidth: 1,
-      borderColor: `${p.border}50`,
-      padding: 3,
-    },
-    segmentItem: {
-      flex: 1,
-      alignItems: "center",
-      paddingVertical: 8,
-      borderRadius: radius.sm,
-    },
-    segmentItemActive: {
-      backgroundColor: `${a.accent}30`,
-    },
-    segmentText: {
       color: p.muted,
       fontSize: 13,
       fontWeight: "800",

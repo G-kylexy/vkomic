@@ -1,9 +1,9 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 
 // Profils de lecture sur un même appareil. Le compte VK, les paramètres, le
-// catalogue et les fichiers téléchargés restent communs (ceux du profil
-// principal) ; chaque profil a sa propre bibliothèque et ses positions de lecture.
+// catalogue et la bibliothèque (fichiers téléchargés) restent communs ; chaque
+// profil n'a en propre que ses positions de lecture.
 
 export type Profile = { id: string; name: string };
 
@@ -11,7 +11,6 @@ export const MAIN_PROFILE_ID = "main";
 
 const PROFILES_KEY = "vk_profiles";
 const ACTIVE_PROFILE_KEY = "vk_active_profile";
-const libraryKey = (id: string) => `vk_profile_library_${id}`;
 
 /** Préfixe des clés de lecture : vide pour le principal, qui garde les clés d'avant les profils. */
 const progressPrefix = (id: string) => (id === MAIN_PROFILE_ID ? "" : `profile_${id}_`);
@@ -33,15 +32,6 @@ export const parseProgress = (raw: string | null | undefined): { page: number; t
   return { page, total: isNaN(total) ? null : total };
 };
 
-const readLibrary = async (id: string): Promise<Set<string>> => {
-  try {
-    const raw = await AsyncStorage.getItem(libraryKey(id));
-    return new Set<string>(raw ? JSON.parse(raw) : []);
-  } catch {
-    return new Set<string>();
-  }
-};
-
 type ProfileContextType = {
   isReady: boolean;
   profiles: Profile[];
@@ -50,10 +40,6 @@ type ProfileContextType = {
   switchProfile: (id: string) => Promise<void>;
   addProfile: (name: string) => Promise<Profile | null>;
   removeProfile: (id: string) => Promise<void>;
-  /** Entrées de premier niveau du dossier (dossier d'une BD ou fichier seul) du profil actif. */
-  library: Set<string>;
-  addToLibrary: (entryName: string) => void;
-  removeFromLibrary: (entryName: string) => void;
 };
 
 const ProfileContext = createContext<ProfileContextType | null>(null);
@@ -62,7 +48,6 @@ export const ProfileProvider: React.FC<{ children: React.ReactNode; mainName: st
   const [isReady, setIsReady] = useState(false);
   const [subProfiles, setSubProfiles] = useState<Profile[]>([]);
   const [activeId, setActiveId] = useState(MAIN_PROFILE_ID);
-  const [library, setLibrary] = useState<Set<string>>(new Set());
 
   useEffect(() => {
     let cancelled = false;
@@ -79,21 +64,6 @@ export const ProfileProvider: React.FC<{ children: React.ReactNode; mainName: st
     })();
     return () => { cancelled = true; };
   }, []);
-
-  // Bibliothèque du profil actif. Lectures et écritures passent par une file : une
-  // BD ajoutée avant la fin du chargement ne doit pas écraser la liste enregistrée.
-  const libraryQueueRef = useRef<Promise<void>>(Promise.resolve());
-  const activeIdRef = useRef(activeId);
-  activeIdRef.current = activeId;
-
-  useEffect(() => {
-    setLibrary(new Set());
-    const id = activeId;
-    libraryQueueRef.current = libraryQueueRef.current.then(async () => {
-      const stored = await readLibrary(id);
-      if (activeIdRef.current === id) setLibrary(stored);
-    });
-  }, [activeId]);
 
   const saveProfiles = (next: Profile[]) => {
     setSubProfiles(next);
@@ -121,32 +91,13 @@ export const ProfileProvider: React.FC<{ children: React.ReactNode; mainName: st
       setActiveId(MAIN_PROFILE_ID);
       AsyncStorage.setItem(ACTIVE_PROFILE_KEY, MAIN_PROFILE_ID).catch(() => { });
     }
-    // Sa bibliothèque et ses positions de lecture partent avec lui.
+    // Ses positions de lecture partent avec lui.
     try {
       const prefix = progressPrefix(id);
       const keys = (await AsyncStorage.getAllKeys()).filter((k) => k.startsWith(prefix));
-      await AsyncStorage.multiRemove([...keys, libraryKey(id)]);
+      await AsyncStorage.multiRemove(keys);
     } catch { }
   }, [subProfiles, activeId]);
-
-  const updateLibrary = useCallback((change: (set: Set<string>) => void) => {
-    const id = activeId;
-    libraryQueueRef.current = libraryQueueRef.current.then(async () => {
-      const next = await readLibrary(id);
-      change(next);
-      await AsyncStorage.setItem(libraryKey(id), JSON.stringify([...next])).catch(() => { });
-      if (activeIdRef.current === id) setLibrary(next);
-    });
-  }, [activeId]);
-
-  const addToLibrary = useCallback((entryName: string) => {
-    if (!entryName) return;
-    updateLibrary((set) => set.add(entryName));
-  }, [updateLibrary]);
-
-  const removeFromLibrary = useCallback((entryName: string) => {
-    updateLibrary((set) => set.delete(entryName));
-  }, [updateLibrary]);
 
   const value = useMemo<ProfileContextType>(() => {
     const main: Profile = { id: MAIN_PROFILE_ID, name: mainName };
@@ -157,9 +108,8 @@ export const ProfileProvider: React.FC<{ children: React.ReactNode; mainName: st
       activeProfile: profiles.find((p) => p.id === activeId) ?? main,
       isMainProfile: activeId === MAIN_PROFILE_ID,
       switchProfile, addProfile, removeProfile,
-      library, addToLibrary, removeFromLibrary,
     };
-  }, [isReady, subProfiles, activeId, mainName, library, switchProfile, addProfile, removeProfile, addToLibrary, removeFromLibrary]);
+  }, [isReady, subProfiles, activeId, mainName, switchProfile, addProfile, removeProfile]);
 
   return <ProfileContext.Provider value={value}>{children}</ProfileContext.Provider>;
 };
