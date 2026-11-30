@@ -166,7 +166,7 @@ const DownloadCard = React.memo<DownloadCardProps>(({
             </View>
           ) : item.status === "completed" ? (
             <View style={styles.actionGroup}>
-              {item.extension?.toLowerCase() === 'pdf' && item.path ? (
+              {['pdf', 'cbz'].includes(item.extension?.toLowerCase() ?? '') && item.path ? (
                 <Pressable
                   style={[styles.openFileBtn, { backgroundColor: `${p.primaryBright}15`, borderColor: `${p.primaryBright}40` }]}
                   onPress={() => onLire(item)}

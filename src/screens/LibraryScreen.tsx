@@ -38,6 +38,10 @@ const formatBytes = (bytes: number | null) => {
   return `${val.toFixed(digits)} ${units[idx]}`;
 };
 
+// Albums the in-app reader opens.
+const READABLE_EXT = /\.(pdf|cbz)$/i;
+const isReadable = (name: string) => READABLE_EXT.test(name);
+
 type LibraryFileRowProps = {
   file: LocalFile;
   palette: typeof defaultPalette;
@@ -129,9 +133,9 @@ const LibraryFileRow = React.memo<LibraryFileRowProps>(({ file: f, palette: p, s
           ) : (
             <View style={[styles.fileIcon, f.isDirectory && { backgroundColor: `${p.primary}15`, borderColor: `${p.primary}30` }]}>
               <Ionicons
-                name={f.isDirectory ? "folder" : (f.name.toLowerCase().endsWith(".pdf") ? "book-outline" : "document-text-outline")}
+                name={f.isDirectory ? "folder" : (isReadable(f.name) ? "book-outline" : "document-text-outline")}
                 size={18}
-                color={f.isDirectory ? p.primary : (f.name.toLowerCase().endsWith(".pdf") ? p.primaryBright : p.muted)}
+                color={f.isDirectory ? p.primary : (isReadable(f.name) ? p.primaryBright : p.muted)}
               />
             </View>
           )}
@@ -480,19 +484,11 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({ isActive = false }
       fileUri = `file://${file.uri}`;
     }
 
-    // For PDFs, use system viewer for SAF URIs, internal reader for local files
-    if (ext === 'pdf') {
+    // PDFs and CBZ open in the app's reader, SAF content:// URIs included (the
+    // native page extractor reads them, as the Downloads tab already does).
+    if (isReadable(file.name)) {
       try {
-        if (file.uri.startsWith("content://")) {
-          // SAF URIs: use system PDF viewer directly (no cache copy needed)
-          const opened = await FolderService.openFile(file.uri);
-          if (!opened) {
-            Alert.alert(t.common.error, t.common.noPdfApp);
-          }
-        } else {
-          // Local files: use internal reader
-          setReadingFile({ uri: fileUri, title: file.name });
-        }
+        setReadingFile({ uri: fileUri, title: file.name.replace(READABLE_EXT, "") });
       } catch (error) {
         if (error instanceof SafError && error.type === SafErrorType.NO_APP_AVAILABLE) {
           Alert.alert(t.common.error, t.common.noPdfApp);
