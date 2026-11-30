@@ -7,10 +7,23 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
+import net.sf.sevenzipjbinding.ExtractAskMode
+import net.sf.sevenzipjbinding.ExtractOperationResult
+import net.sf.sevenzipjbinding.IArchiveExtractCallback
+import net.sf.sevenzipjbinding.IInArchive
+import net.sf.sevenzipjbinding.ISequentialOutStream
+import net.sf.sevenzipjbinding.PropID
+import net.sf.sevenzipjbinding.SevenZip
+import net.sf.sevenzipjbinding.impl.RandomAccessFileInStream
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.File
+import java.io.FileOutputStream
+import java.io.InputStream
+import java.io.OutputStream
+import java.io.RandomAccessFile
 import java.util.Locale
-import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import kotlin.math.abs
 import kotlin.math.max
@@ -56,68 +69,56 @@ class PdfPageSource(
     }
 }
 
+class NoPagesException : IllegalStateException("No image in this archive")
+
+private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "avif", "heic", "heif")
+
+/** An image of the archive, outside macOS metadata and hidden files. */
+private fun isPageName(rawName: String): Boolean {
+    val name = rawName.replace('\\', '/')
+    if (name.startsWith("__MACOSX/")) return false
+    val base = name.substringAfterLast('/')
+    if (base.startsWith(".")) return false
+    return base.substringAfterLast('.', "").lowercase(Locale.ROOT) in IMAGE_EXTENSIONS
+}
+
+/** Compares names with their runs of digits read as numbers ("page2" before "page10"). */
+private val naturalOrder = Comparator<String> { a, b ->
+    val x = a.replace('\\', '/').lowercase(Locale.ROOT)
+    val y = b.replace('\\', '/').lowercase(Locale.ROOT)
+    var i = 0
+    var j = 0
+    while (i < x.length && j < y.length) {
+        val cx = x[i]
+        val cy = y[j]
+        if (cx.isDigit() && cy.isDigit()) {
+            val si = i
+            val sj = j
+            while (i < x.length && x[i].isDigit()) i++
+            while (j < y.length && y[j].isDigit()) j++
+            val nx = x.substring(si, i).trimStart('0')
+            val ny = y.substring(sj, j).trimStart('0')
+            if (nx.length != ny.length) return@Comparator nx.length - ny.length
+            val cmp = nx.compareTo(ny)
+            if (cmp != 0) return@Comparator cmp
+        } else {
+            if (cx != cy) return@Comparator cx - cy
+            i++
+            j++
+        }
+    }
+    (x.length - i) - (y.length - j)
+}
+
 /**
- * A comic book archive (.cbz): a zip of images, one per page, in the natural
- * order of their names ("page2" before "page10"). Pages measure their image's
- * pixels.
+ * A comic book archive: one image per page, in the natural order of their
+ * names. Pages measure their image's pixels.
  */
-class CbzPageSource(
-    private val zip: ZipFile,
-    private val pfd: ParcelFileDescriptor?,
-) : PageSource {
-
-    companion object {
-        private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "avif", "heic", "heif")
-
-        private fun isPage(entry: ZipEntry): Boolean {
-            if (entry.isDirectory) return false
-            val name = entry.name.replace('\\', '/')
-            if (name.startsWith("__MACOSX/")) return false
-            val base = name.substringAfterLast('/')
-            if (base.startsWith(".")) return false
-            return base.substringAfterLast('.', "").lowercase(Locale.ROOT) in IMAGE_EXTENSIONS
-        }
-
-        /** Compares names with their runs of digits read as numbers. */
-        val naturalOrder = Comparator<String> { a, b ->
-            val x = a.lowercase(Locale.ROOT)
-            val y = b.lowercase(Locale.ROOT)
-            var i = 0
-            var j = 0
-            while (i < x.length && j < y.length) {
-                val cx = x[i]
-                val cy = y[j]
-                if (cx.isDigit() && cy.isDigit()) {
-                    val si = i
-                    val sj = j
-                    while (i < x.length && x[i].isDigit()) i++
-                    while (j < y.length && y[j].isDigit()) j++
-                    val nx = x.substring(si, i).trimStart('0')
-                    val ny = y.substring(sj, j).trimStart('0')
-                    if (nx.length != ny.length) return@Comparator nx.length - ny.length
-                    val cmp = nx.compareTo(ny)
-                    if (cmp != 0) return@Comparator cmp
-                } else {
-                    if (cx != cy) return@Comparator cx - cy
-                    i++
-                    j++
-                }
-            }
-            (x.length - i) - (y.length - j)
-        }
-    }
-
-    private val entries: List<ZipEntry> = zip.entries().asSequence()
-        .filter(::isPage)
-        .sortedWith(compareBy(naturalOrder) { it.name.replace('\\', '/') })
-        .toList()
-
-    init {
-        if (entries.isEmpty()) {
-            close()
-            throw NoPagesException()
-        }
-    }
+abstract class ImagePageSource : PageSource {
+    /** Name of each page's image, for error messages. */
+    protected abstract fun pageName(index: Int): String
+    protected abstract fun openPage(index: Int): InputStream
+    protected abstract fun closeArchive()
 
     private val sizes = HashMap<Int, Pair<Int, Int>>()
     // The last page decoded, with its sample size: zoom patches and panels of
@@ -125,13 +126,11 @@ class CbzPageSource(
     private var decoded: Bitmap? = null
     private var decodedKey: Pair<Int, Int>? = null
 
-    override val pageCount: Int get() = entries.size
-
     override fun pageSize(index: Int): Pair<Int, Int> = sizes.getOrPut(index) {
         val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        zip.getInputStream(entries[index]).use { BitmapFactory.decodeStream(it, null, options) }
+        openPage(index).use { BitmapFactory.decodeStream(it, null, options) }
         if (options.outWidth <= 0 || options.outHeight <= 0) {
-            throw IllegalStateException("Unreadable image: ${entries[index].name}")
+            throw IllegalStateException("Unreadable image: ${pageName(index)}")
         }
         Pair(options.outWidth, options.outHeight)
     }
@@ -145,8 +144,8 @@ class CbzPageSource(
             inSampleSize = sampleSize
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
-        val bitmap = zip.getInputStream(entries[index]).use { BitmapFactory.decodeStream(it, null, options) }
-            ?: throw IllegalStateException("Unreadable image: ${entries[index].name}")
+        val bitmap = openPage(index).use { BitmapFactory.decodeStream(it, null, options) }
+            ?: throw IllegalStateException("Unreadable image: ${pageName(index)}")
         decoded = bitmap
         decodedKey = key
         return bitmap
@@ -178,16 +177,159 @@ class CbzPageSource(
     override fun close() {
         decoded?.recycle()
         decoded = null
+        closeArchive()
+    }
+}
+
+/** A .cbz: a zip of images. */
+class CbzPageSource(
+    private val zip: ZipFile,
+    private val pfd: ParcelFileDescriptor?,
+) : ImagePageSource() {
+
+    private val entries = zip.entries().asSequence()
+        .filter { !it.isDirectory && isPageName(it.name) }
+        .sortedWith(compareBy(naturalOrder) { it.name })
+        .toList()
+
+    init {
+        if (entries.isEmpty()) {
+            close()
+            throw NoPagesException()
+        }
+    }
+
+    override val pageCount: Int get() = entries.size
+    override fun pageName(index: Int): String = entries[index].name
+    override fun openPage(index: Int): InputStream = zip.getInputStream(entries[index])
+
+    override fun closeArchive() {
         try { zip.close() } finally { pfd?.close() }
     }
 }
 
-class NoPagesException : IllegalStateException("No image in this archive")
+/**
+ * A .cbr: a RAR archive of images (RAR4 or RAR5), read through 7-Zip. Pages of
+ * a solid archive can only be unpacked from its start, so those are all
+ * unpacked to the cache in one pass, the first time a page is asked for.
+ */
+class CbrPageSource(
+    private val raf: RandomAccessFile,
+    private val pfd: ParcelFileDescriptor?,
+    /** Prefix of the files a solid archive is unpacked to. */
+    private val unpackPrefix: File,
+) : ImagePageSource() {
 
-/** Reads the first bytes of a file: true for a zip archive ("PK\u0003\u0004"). */
+    private val inStream = RandomAccessFileInStream(raf)
+    private val archive: IInArchive
+    /** Archive item index of each page, in reading order. */
+    private val items: List<Int>
+    private val names: List<String>
+    private val solid: Boolean
+    // The last page unpacked: its size is read, then the page decoded.
+    private var lastBytes: Pair<Int, ByteArray>? = null
+
+    init {
+        try {
+            archive = SevenZip.openInArchive(null, inStream)
+            val pages = (0 until archive.numberOfItems)
+                .filter { archive.getProperty(it, PropID.IS_FOLDER) != true }
+                .mapNotNull { i -> archive.getStringProperty(i, PropID.PATH)?.let { Pair(i, it) } }
+                .filter { isPageName(it.second) }
+                .sortedWith(compareBy(naturalOrder) { it.second })
+            items = pages.map { it.first }
+            names = pages.map { it.second }
+            solid = archive.getArchiveProperty(PropID.SOLID) == true
+        } catch (e: Exception) {
+            closeQuietly()
+            throw e
+        }
+        if (items.isEmpty()) {
+            close()
+            throw NoPagesException()
+        }
+    }
+
+    override val pageCount: Int get() = items.size
+    override fun pageName(index: Int): String = names[index]
+
+    private fun unpackedFile(index: Int) = File(unpackPrefix.path + "_$index")
+
+    override fun openPage(index: Int): InputStream {
+        if (solid) {
+            if (unpackedFile(index).length() == 0L) unpackAll()
+            return unpackedFile(index).inputStream()
+        }
+        lastBytes?.let { (i, bytes) -> if (i == index) return ByteArrayInputStream(bytes) }
+        val buffer = ByteArrayOutputStream()
+        val result = archive.extractSlow(items[index]) { data -> buffer.write(data); data.size }
+        if (result != ExtractOperationResult.OK) throw IllegalStateException("Cannot unpack ${names[index]}: $result")
+        val bytes = buffer.toByteArray()
+        lastBytes = Pair(index, bytes)
+        return ByteArrayInputStream(bytes)
+    }
+
+    /** Unpacks every page of a solid archive in one pass, each under a temporary name first. */
+    private fun unpackAll() {
+        val pageOfItem = items.withIndex().associate { (page, item) -> item to page }
+        var output: OutputStream? = null
+        var current = -1
+        val finish = {
+            output?.close()
+            output = null
+            if (current >= 0) File(unpackedFile(current).path + ".part").renameTo(unpackedFile(current))
+            current = -1
+        }
+        archive.extract(items.sorted().toIntArray(), false, object : IArchiveExtractCallback {
+            override fun getStream(index: Int, mode: ExtractAskMode): ISequentialOutStream? {
+                if (mode != ExtractAskMode.EXTRACT) return null
+                val page = pageOfItem[index] ?: return null
+                current = page
+                val stream = FileOutputStream(File(unpackedFile(page).path + ".part"))
+                output = stream
+                return ISequentialOutStream { data -> stream.write(data); data.size }
+            }
+
+            override fun prepareOperation(mode: ExtractAskMode) {}
+
+            override fun setOperationResult(result: ExtractOperationResult) {
+                if (result == ExtractOperationResult.OK) {
+                    finish()
+                } else {
+                    output?.close()
+                    output = null
+                    current = -1
+                }
+            }
+
+            override fun setTotal(total: Long) {}
+            override fun setCompleted(complete: Long) {}
+        })
+        output?.close()
+    }
+
+    private fun closeQuietly() {
+        try { inStream.close() } catch (_: Exception) { }
+        try { pfd?.close() } catch (_: Exception) { }
+    }
+
+    override fun closeArchive() {
+        try { archive.close() } catch (_: Exception) { }
+        closeQuietly()
+    }
+}
+
+/** True for a zip archive ("PK\u0003\u0004"). */
 fun isZipHeader(header: ByteArray, length: Int): Boolean =
     length >= 4 && header[0] == 'P'.code.toByte() && header[1] == 'K'.code.toByte() &&
         header[2] == 3.toByte() && header[3] == 4.toByte()
 
-/** Opens a zip through a file descriptor without copying it, when the system allows. */
-fun openZipFromDescriptor(pfd: ParcelFileDescriptor): ZipFile = ZipFile(File("/proc/self/fd/${pfd.fd}"))
+/** True for a RAR archive, RAR4 or RAR5 ("Rar!\u001A\u0007"). */
+fun isRarHeader(header: ByteArray, length: Int): Boolean =
+    length >= 6 && String(header, 0, 4, Charsets.ISO_8859_1) == "Rar!" &&
+        header[4] == 0x1A.toByte() && header[5] == 0x07.toByte()
+
+/** The file behind a descriptor, opened again without copying it, when the system allows. */
+fun descriptorPath(pfd: ParcelFileDescriptor): File = File("/proc/self/fd/${pfd.fd}")
+
+fun openZipFromDescriptor(pfd: ParcelFileDescriptor): ZipFile = ZipFile(descriptorPath(pfd))

@@ -19,6 +19,7 @@ import java.io.File
 import java.io.FileNotFoundException
 import java.io.FileOutputStream
 import java.io.InputStream
+import java.io.RandomAccessFile
 import java.util.Locale
 import java.util.zip.ZipFile
 import java.util.concurrent.ConcurrentHashMap
@@ -163,13 +164,45 @@ class PdfPageExtractorModule(private val reactContext: ReactApplicationContext) 
             file.inputStream()
         }
 
-    /** Opens the album with the reader its first bytes call for: zip means .cbz. */
-    private fun openSource(uri: String): PageSource {
-        val header = ByteArray(4)
+    /**
+     * Opens the album with the reader its first bytes call for, whatever its
+     * extension: zip (.cbz), RAR (.cbr) or PDF.
+     */
+    private fun openSource(uri: String, docId: String): PageSource {
+        val header = ByteArray(8)
         val read = openStream(uri).use { it.read(header) }
         if (isZipHeader(header, read)) return openCbz(uri)
+        if (isRarHeader(header, read)) return openCbr(uri, docId)
         val (pfd, renderer) = openPdf(uri)
         return PdfPageSource(pfd, renderer)
+    }
+
+    /** Opens a .cbr in place when its descriptor allows, otherwise from a copy in the cache. */
+    private fun openCbr(uri: String, docId: String): PageSource {
+        val unpackPrefix = File(getCacheDir(), "${docId}_cbr")
+        if (!uri.startsWith("content://")) {
+            return CbrPageSource(RandomAccessFile(localFile(uri), "r"), null, unpackPrefix)
+        }
+
+        val contentUri = Uri.parse(uri)
+        val copy = File(getCacheDir(), "temp_source_${uri.hashCode()}.cbr")
+        val pfd = reactContext.contentResolver.openFileDescriptor(contentUri, "r")
+            ?: throw FileNotFoundException("File not found: $uri")
+        try {
+            val source = CbrPageSource(RandomAccessFile(descriptorPath(pfd), "r"), pfd, unpackPrefix)
+            copy.delete()
+            return source
+        } catch (e: NoPagesException) {
+            throw e
+        } catch (e: Exception) {
+            pfd.close()
+            Log.w(TAG, "Cannot read $uri in place, copying it", e)
+        }
+
+        reactContext.contentResolver.openInputStream(contentUri)?.use { input ->
+            FileOutputStream(copy).use { output -> input.copyTo(output) }
+        } ?: throw FileNotFoundException("File not found: $uri")
+        return CbrPageSource(RandomAccessFile(copy, "r"), null, unpackPrefix)
     }
 
     /**
@@ -224,10 +257,10 @@ class PdfPageExtractorModule(private val reactContext: ReactApplicationContext) 
                 closeDocumentInternal()
 
                 Log.i(TAG, "Opening album: $uri")
-                val source = openSource(uri)
                 // Rendered pages are cached per document. The size keeps a file
                 // downloaded again under the same URI from reusing stale pages.
                 val docId = "${uri.hashCode()}_${documentSize(uri)}"
+                val source = openSource(uri, docId)
 
                 currentDocId = docId
                 currentSource = source

@@ -39,7 +39,7 @@ const formatBytes = (bytes: number | null) => {
 };
 
 // Albums the in-app reader opens.
-const READABLE_EXT = /\.(pdf|cbz)$/i;
+const READABLE_EXT = /\.(pdf|cbz|cbr)$/i;
 const isReadable = (name: string) => READABLE_EXT.test(name);
 
 type LibraryFileRowProps = {
@@ -484,7 +484,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({ isActive = false }
       fileUri = `file://${file.uri}`;
     }
 
-    // PDFs and CBZ open in the app's reader, SAF content:// URIs included (the
+    // PDFs, CBZ and CBR open in the app's reader, SAF content:// URIs included (the
     // native page extractor reads them, as the Downloads tab already does).
     if (isReadable(file.name)) {
       try {
