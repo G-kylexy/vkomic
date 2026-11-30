@@ -67,6 +67,25 @@ export type Translations = {
     statsFiles: string;
     statsTotal: string;
   };
+  profiles: {
+    mainName: string;
+    title: string;
+    hint: string;
+    addPlaceholder: string;
+    add: string;
+    active: string;
+    switchTo: string;
+    deleteTitle: string;
+    deleteMsg: string;
+    myComics: string;
+    allComics: string;
+    emptyMine: string;
+    emptyMineSubtitle: string;
+    addToLibrary: string;
+    removeFromLibrary: string;
+    pageProgress: string;
+    finished: string;
+  };
   settings: {
     connectionTitle: string;
     connectionSubtitle: string;
@@ -338,6 +357,25 @@ const translations: Record<Language, Translations> = {
       a11yResume: "Reprendre le téléchargement",
       a11yCancel: "Annuler le téléchargement",
     },
+    profiles: {
+      mainName: "Principal",
+      title: "Profils",
+      hint: "Chaque profil a sa propre bibliothèque et sa progression de lecture. Le compte VK, les paramètres, l'actualisation et les fichiers sont ceux du profil principal.",
+      addPlaceholder: "Nom du nouveau profil",
+      add: "Ajouter",
+      active: "Actif",
+      switchTo: "Passer sur {name}",
+      deleteTitle: "Supprimer le profil",
+      deleteMsg: "Supprimer {name} ? Sa bibliothèque et sa progression de lecture seront effacées. Les fichiers téléchargés restent.",
+      myComics: "Mes BD",
+      allComics: "Tout le dossier",
+      emptyMine: "Ta bibliothèque est vide",
+      emptyMineSubtitle: "Télécharge une BD, ou ajoute-en une déjà présente depuis « Tout le dossier ».",
+      addToLibrary: "Ajouter à ma bibliothèque",
+      removeFromLibrary: "Retirer de ma bibliothèque",
+      pageProgress: "Page {page}/{total}",
+      finished: "Terminé",
+    },
     settings: {
       connectionTitle: "Compte VK",
       connectionSubtitle: "Connexion via VK ID",
@@ -552,6 +590,25 @@ const translations: Record<Language, Translations> = {
       a11yResume: "Resume download",
       a11yCancel: "Cancel download",
     },
+    profiles: {
+      mainName: "Main",
+      title: "Profiles",
+      hint: "Each profile has its own library and reading progress. The VK account, settings, refresh and files are the main profile's.",
+      addPlaceholder: "New profile name",
+      add: "Add",
+      active: "Active",
+      switchTo: "Switch to {name}",
+      deleteTitle: "Delete profile",
+      deleteMsg: "Delete {name}? Its library and reading progress will be erased. Downloaded files stay.",
+      myComics: "My comics",
+      allComics: "Whole folder",
+      emptyMine: "Your library is empty",
+      emptyMineSubtitle: "Download a comic, or add one that is already here from “Whole folder”.",
+      addToLibrary: "Add to my library",
+      removeFromLibrary: "Remove from my library",
+      pageProgress: "Page {page}/{total}",
+      finished: "Finished",
+    },
     settings: {
       connectionTitle: "VK Account",
       connectionSubtitle: "Sign in with VK ID",
@@ -763,6 +820,25 @@ const translations: Record<Language, Translations> = {
       a11yPause: "Поставить на паузу",
       a11yResume: "Продолжить загрузку",
       a11yCancel: "Отменить загрузку",
+    },
+    profiles: {
+      mainName: "Основной",
+      title: "Профили",
+      hint: "У каждого профиля своя библиотека и прогресс чтения. Аккаунт VK, настройки, обновление и файлы общие с основным профилем.",
+      addPlaceholder: "Имя нового профиля",
+      add: "Добавить",
+      active: "Активен",
+      switchTo: "Переключиться на {name}",
+      deleteTitle: "Удалить профиль",
+      deleteMsg: "Удалить {name}? Его библиотека и прогресс чтения будут стерты. Скачанные файлы останутся.",
+      myComics: "Мои комиксы",
+      allComics: "Вся папка",
+      emptyMine: "Ваша библиотека пуста",
+      emptyMineSubtitle: "Скачайте комикс или добавьте уже скачанный из раздела «Вся папка».",
+      addToLibrary: "Добавить в мою библиотеку",
+      removeFromLibrary: "Убрать из моей библиотеки",
+      pageProgress: "Стр. {page}/{total}",
+      finished: "Прочитано",
     },
     settings: {
       connectionTitle: "Аккаунт VK",
