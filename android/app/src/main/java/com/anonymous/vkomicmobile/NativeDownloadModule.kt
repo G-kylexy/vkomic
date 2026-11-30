@@ -349,7 +349,9 @@ class NativeDownloadModule(private val reactContext: ReactApplicationContext) : 
         val dir = File(reactApplicationContext.cacheDir, "folder_covers").apply { mkdirs() }
         val target = File(dir, "${key}_w$width.jpg")
         if (target.length() > 0) return "file://${target.absolutePath}"
-        val failed = File(target.path + ".failed")
+        // ".v2": failures recorded before albums were told apart by their content
+        // (a RAR named .cbz) are retried.
+        val failed = File(target.path + ".failed.v2")
         if (failed.exists() && System.currentTimeMillis() - failed.lastModified() < FAILED_COVER_TTL_MS) {
             return null
         }
@@ -359,10 +361,15 @@ class NativeDownloadModule(private val reactContext: ReactApplicationContext) : 
             failed.createNewFile()
         }
         val bitmap = try {
-            when (name.substringAfterLast('.', "").lowercase()) {
-                "pdf" -> renderPdfCover(albumUri, width)
-                "cbr" -> renderCbrCover(albumUri, width)
-                else -> renderCbzCover(albumUri, width)
+            // The format comes from the first bytes, as in the reader: archives are
+            // often renamed (a RAR saved as .cbz, a zip as .cbr).
+            val header = ByteArray(8)
+            val read = reactApplicationContext.contentResolver.openInputStream(albumUri)
+                ?.use { it.read(header) } ?: 0
+            when {
+                isZipHeader(header, read) -> renderCbzCover(albumUri, width)
+                isRarHeader(header, read) -> renderCbrCover(albumUri, width)
+                else -> renderPdfCover(albumUri, width)
             }
         } catch (e: Throwable) {
             null
