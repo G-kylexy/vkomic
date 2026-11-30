@@ -80,6 +80,9 @@ const truncate = (str: string, n: number) => {
   return (str.length > n) ? str.slice(0, n - 1) + '...' : str;
 };
 
+// Retour au premier plan : pas de nouveau rafraîchissement de fond avant ce délai.
+const BACKGROUND_REFRESH_MIN_GAP_MS = 10 * 60 * 1000;
+
 const STORAGE_KEYS = {
   syncedData: "vk_synced_data_mobile",
   downloads: "vk_downloads_mobile",
@@ -297,6 +300,8 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({
   const [searchQuery, setSearchQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [hasFullSynced, setHasFullSynced] = useState(false);
+  // Le catalogue enregistré est relu : le rafraîchissement de fond peut s'y fusionner.
+  const [isHydrated, setIsHydrated] = useState(false);
 
   const [downloads, setDownloads] = useState<DownloadItem[]>([]);
   const [readingFile, setReadingFile] = useState<{ uri: string; title: string; isConverted?: boolean } | null>(null);
@@ -1034,6 +1039,7 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({
         }
         if (fullSyncRaw === "true") setHasFullSynced(true);
       } catch { }
+      if (!cancelled) setIsHydrated(true);
     };
     void hydrate();
     void setupNotifications();
@@ -1087,6 +1093,50 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({
     if (!token || isSyncing || syncedData || isTokenInvalid) return;
     void syncRoot();
   }, [isReady, autoSync, token, isSyncing, syncedData, isTokenInvalid]);
+
+  // Rafraîchit le catalogue en tâche de fond à chaque ouverture de l'application :
+  // au lancement, puis au retour au premier plan (au plus toutes les 10 minutes).
+  // Même récupération que le bouton de synchronisation, mais sans écran de
+  // chargement ni retour à la racine : le dossier ouvert reste affiché, et une
+  // erreur réseau passe sous silence. Sans catalogue enregistré, la première
+  // synchronisation reste la visible (bouton ou synchronisation automatique).
+  const backgroundRefreshingRef = useRef(false);
+  const lastBackgroundRefreshRef = useRef(0);
+  const backgroundRefreshRef = useRef<() => void>(() => { });
+  backgroundRefreshRef.current = () => {
+    if (!isReady || !isHydrated || !syncedData || !token || isTokenInvalid || isSyncing) return;
+    if (backgroundRefreshingRef.current) return;
+    if (Date.now() - lastBackgroundRefreshRef.current < BACKGROUND_REFRESH_MIN_GAP_MS) return;
+    backgroundRefreshingRef.current = true;
+    lastBackgroundRefreshRef.current = Date.now();
+    void (async () => {
+      try {
+        const nodes = await fetchFolderTreeUpToDepth(token, groupId, topicId, 4);
+        if (nodes && nodes.length > 0) {
+          setSyncedData((prev) => (prev ? mergeTrees(nodes, prev) : nodes));
+          setHasFullSynced(true);
+          setStatus((prev: any) => ({ ...prev, lastSync: Date.now() }));
+          await AsyncStorage.setItem(STORAGE_KEYS.hasFullSynced, "true");
+        }
+      } catch (err) {
+        console.warn("Background refresh failed", err);
+      } finally {
+        backgroundRefreshingRef.current = false;
+      }
+    })();
+  };
+
+  const hasSyncedData = !!syncedData;
+  useEffect(() => {
+    backgroundRefreshRef.current();
+  }, [isReady, isHydrated, hasSyncedData, token, isTokenInvalid]);
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener("change", (state) => {
+      if (state === "active") backgroundRefreshRef.current();
+    });
+    return () => subscription.remove();
+  }, []);
 
   useEffect(() => {
     const handle = setTimeout(() => setDebouncedQuery(searchQuery), 180);
