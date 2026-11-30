@@ -318,10 +318,90 @@ class NativeDownloadModule(private val reactContext: ReactApplicationContext) : 
         return scaled
     }
 
+    /** Page 1 of a CBR, through the reader's archive source. */
+    private fun renderCbrCover(uri: Uri, width: Int): Bitmap? {
+        val pfd = reactApplicationContext.contentResolver.openFileDescriptor(uri, "r") ?: return null
+        val source = try {
+            openArchiveFromDescriptor(pfd, File("unused"), unpackSolid = false)
+        } catch (e: Exception) {
+            runCatching { pfd.close() }
+            throw e
+        }
+        source.use {
+            val (pageW, pageH) = it.pageSize(0)
+            val scale = width.toFloat() / pageW
+            val height = (pageH * scale).toInt().coerceIn(1, width * MAX_COVER_RATIO)
+            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            bitmap.eraseColor(Color.WHITE)
+            it.render(0, bitmap, Matrix().apply { setScale(scale, scale) })
+            return bitmap
+        }
+    }
+
+    private fun isAlbumName(name: String) =
+        name.substringAfterLast('.', "").lowercase() in setOf("pdf", "cbz", "cbr")
+
     /**
-     * Cover of a comic folder: page 1 of its first PDF or CBZ, sorted by name.
-     * Resolves a cached JPEG's file:// URI, or null when the folder holds no
-     * readable album (CBR archives cannot be opened natively).
+     * Page 1 of an album, cached as a JPEG under [key] (which must change with
+     * the file). Null when it cannot be read; a failure is not retried for a day.
+     */
+    private fun cachedAlbumCover(albumUri: Uri, name: String, key: String, width: Int): String? {
+        val dir = File(reactApplicationContext.cacheDir, "folder_covers").apply { mkdirs() }
+        val target = File(dir, "${key}_w$width.jpg")
+        if (target.length() > 0) return "file://${target.absolutePath}"
+        val failed = File(target.path + ".failed")
+        if (failed.exists() && System.currentTimeMillis() - failed.lastModified() < FAILED_COVER_TTL_MS) {
+            return null
+        }
+
+        runCatching {
+            failed.delete()
+            failed.createNewFile()
+        }
+        val bitmap = try {
+            when (name.substringAfterLast('.', "").lowercase()) {
+                "pdf" -> renderPdfCover(albumUri, width)
+                "cbr" -> renderCbrCover(albumUri, width)
+                else -> renderCbzCover(albumUri, width)
+            }
+        } catch (e: Throwable) {
+            null
+        } ?: return null
+        val saved = saveCover(bitmap, target)
+        failed.delete()
+        return saved
+    }
+
+    /**
+     * Cover of one album file (PDF, CBZ or CBR): its page 1. [fileUri] is a SAF
+     * document or a file path, [name] its file name; size and modification date
+     * key the cache.
+     */
+    @ReactMethod
+    fun getFileCover(fileUri: String, name: String, size: Double, modified: Double, width: Int, promise: Promise) {
+        coverExecutor.submit {
+            try {
+                val uri = if (fileUri.startsWith("content://") || fileUri.startsWith("file://")) {
+                    Uri.parse(fileUri)
+                } else {
+                    Uri.fromFile(File(fileUri))
+                }
+                if (!isAlbumName(name)) {
+                    promise.resolve(null)
+                    return@submit
+                }
+                val key = "file_${fileUri.hashCode()}_${size.toLong()}_${modified.toLong()}"
+                promise.resolve(cachedAlbumCover(uri, name, key, width))
+            } catch (e: Throwable) {
+                promise.resolve(null)
+            }
+        }
+    }
+
+    /**
+     * Cover of a comic folder: page 1 of its first PDF, CBZ or CBR, sorted by
+     * name. Resolves a cached JPEG's file:// URI, or null when the folder holds
+     * no readable album.
      */
     @ReactMethod
     fun getFolderCover(folderUri: String, width: Int, promise: Promise) {
@@ -346,8 +426,7 @@ class NativeDownloadModule(private val reactContext: ReactApplicationContext) : 
                 )?.use { c ->
                     while (c.moveToNext()) {
                         val name = c.getString(1) ?: continue
-                        val ext = name.substringAfterLast('.', "").lowercase()
-                        if (ext == "pdf" || ext == "cbz") {
+                        if (isAlbumName(name)) {
                             albums.add(Album(c.getString(0), name, c.getLong(2), c.getLong(3)))
                         }
                     }
@@ -358,39 +437,9 @@ class NativeDownloadModule(private val reactContext: ReactApplicationContext) : 
                     return@submit
                 }
 
-                val dir = File(reactApplicationContext.cacheDir, "folder_covers").apply { mkdirs() }
-                val target = File(dir, "${album.id.hashCode()}_${album.size}_${album.modified}_w$width.jpg")
-                if (target.length() > 0) {
-                    promise.resolve("file://${target.absolutePath}")
-                    return@submit
-                }
-                val failed = File(target.path + ".failed")
-                if (failed.exists() && System.currentTimeMillis() - failed.lastModified() < FAILED_COVER_TTL_MS) {
-                    promise.resolve(null)
-                    return@submit
-                }
-
-                runCatching {
-                    failed.delete()
-                    failed.createNewFile()
-                }
                 val albumUri = DocumentsContract.buildDocumentUriUsingTree(folder, album.id)
-                val bitmap = try {
-                    if (album.name.lowercase().endsWith(".pdf")) {
-                        renderPdfCover(albumUri, width)
-                    } else {
-                        renderCbzCover(albumUri, width)
-                    }
-                } catch (e: Throwable) {
-                    null
-                }
-                if (bitmap == null) {
-                    promise.resolve(null)
-                } else {
-                    val saved = saveCover(bitmap, target)
-                    failed.delete()
-                    promise.resolve(saved)
-                }
+                val key = "${album.id.hashCode()}_${album.size}_${album.modified}"
+                promise.resolve(cachedAlbumCover(albumUri, album.name, key, width))
             } catch (e: Throwable) {
                 // A damaged or half-downloaded album just keeps the folder icon.
                 promise.resolve(null)

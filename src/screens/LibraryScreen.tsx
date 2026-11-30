@@ -94,22 +94,30 @@ const SkeletonRow = React.memo<{ styles: any, palette: typeof defaultPalette }>(
 const folderCoverCache = new Map<string, string>();
 const COVER_WIDTH = 260; // net jusqu'à 84 dp de large sur tablette
 
-/** Jaquette d'un dossier de BD : page 1 de son premier tome, sinon null. */
+/**
+ * Jaquette d'une ligne : page 1 de l'album (PDF, CBZ, CBR), ou pour un dossier
+ * de BD celle de son premier tome ; sinon null.
+ */
 const useFolderCover = (file: LocalFile): string | null => {
-  const enabled = file.isDirectory && Platform.OS === "android" && file.uri.startsWith("content://");
+  const enabled = Platform.OS === "android" && (file.isDirectory
+    ? file.uri.startsWith("content://")
+    : isReadable(file.name));
   const [cover, setCover] = useState<string | null>(() => folderCoverCache.get(file.uri) ?? null);
 
   useEffect(() => {
     if (!enabled) return;
     let alive = true;
     // Pas de cache des échecs : un dossier vide aura sa jaquette après un téléchargement.
-    void nativeDownload.getFolderCover(file.uri, COVER_WIDTH).then((uri) => {
+    const request = file.isDirectory
+      ? nativeDownload.getFolderCover(file.uri, COVER_WIDTH)
+      : nativeDownload.getFileCover(file.uri, file.name, file.size ?? 0, file.modified ?? 0, COVER_WIDTH);
+    void request.then((uri) => {
       if (!uri) return;
       folderCoverCache.set(file.uri, uri);
       if (alive) setCover(uri);
     });
     return () => { alive = false; };
-  }, [enabled, file.uri, file.modified]);
+  }, [enabled, file.uri, file.name, file.isDirectory, file.size, file.modified]);
 
   return enabled ? cover : null;
 };

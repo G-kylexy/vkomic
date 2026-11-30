@@ -282,6 +282,18 @@ class NativeDownloadService {
     }
 
     /**
+     * Couverture d'un album (PDF, CBZ ou CBR) : sa page 1, en cache. URI file:// ou null.
+     */
+    async getFileCover(fileUri: string, name: string, size: number, modified: number, width: number): Promise<string | null> {
+        if (!this.isAvailable() || !NativeDownloadModule.getFileCover) return null;
+        try {
+            return await NativeDownloadModule.getFileCover(fileUri, name, size, modified, Math.round(width));
+        } catch {
+            return null;
+        }
+    }
+
+    /**
      * Liste rapide d'un dossier SAF avec métadonnées
      */
     async listSafDirectory(folderUri: string): Promise<Array<{
