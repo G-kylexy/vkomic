@@ -7,7 +7,7 @@ import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useVk } from "../context/VkContext";
-import { useProfiles, titleProgressKey, uriProgressKey, parseProgress } from "../context/ProfileContext";
+import { useProfiles, titleProgressKey, titleFinishedKey, uriProgressKey, parseProgress } from "../context/ProfileContext";
 import { spacing, radius } from "../theme";
 import { getT } from "../i18n";
 import { pdfCacheService } from "../services/PdfCacheService";
@@ -302,6 +302,10 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ uri, title, onClose 
         if (pageIndex === currentPage) return;
 
         setCurrentPage(pageIndex);
+        // Arrivé à la dernière page : l'album est coché « lu » (même si la coche avait été enlevée).
+        if (totalPagesRef.current > 0 && pageIndex === totalPagesRef.current - 1) {
+            AsyncStorage.setItem(titleFinishedKey(profileId, title), "1").catch(() => { });
+        }
 
         // Debounce external expensive ops so fast-scrolling doesn't queue 30 operations
         if (scrollTimeout.current) clearTimeout(scrollTimeout.current);
@@ -313,7 +317,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ uri, title, onClose 
                 if (!panelMode) pdfCacheService.prefetchAround(pageIndex, width);
             }
         }, 150); // 150ms debounce
-    }, [currentPage, saveProgress, width, panelMode]);
+    }, [currentPage, saveProgress, width, panelMode, profileId, title]);
 
     // onViewableItemsChanged must keep one identity for FlashList: it calls the
     // latest handlePageChange through this ref.

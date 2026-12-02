@@ -15,9 +15,18 @@ const ACTIVE_PROFILE_KEY = "vk_active_profile";
 /** Préfixe des clés de lecture : vide pour le principal, qui garde les clés d'avant les profils. */
 const progressPrefix = (id: string) => (id === MAIN_PROFILE_ID ? "" : `profile_${id}_`);
 
+const albumKey = (title: string) => title.replace(/\.(pdf|cbz|cbr)$/i, "").trim().toLowerCase();
+
 /** Position par album (nom sans extension), commune à la Bibliothèque et aux Téléchargements. */
 export const titleProgressKey = (profileId: string, title: string) =>
-  `${progressPrefix(profileId)}progress_title_${title.replace(/\.(pdf|cbz|cbr)$/i, "").trim().toLowerCase()}`;
+  `${progressPrefix(profileId)}progress_title_${albumKey(title)}`;
+
+/**
+ * Album fini ou non, coché par le lecteur : "1" (fini) ou "0" (coche enlevée).
+ * Sans valeur, l'album est fini si la position est sur la dernière page.
+ */
+export const titleFinishedKey = (profileId: string, title: string) =>
+  `${progressPrefix(profileId)}finished_title_${albumKey(title)}`;
 
 export const uriProgressKey = (profileId: string, uri: string) =>
   `${progressPrefix(profileId)}progress_${uri}`;

@@ -79,6 +79,8 @@ export type Translations = {
     deleteMsg: string;
     pageProgress: string;
     finished: string;
+    markFinished: string;
+    unmarkFinished: string;
   };
   settings: {
     connectionTitle: string;
@@ -363,6 +365,8 @@ const translations: Record<Language, Translations> = {
       deleteMsg: "Supprimer {name} ? Sa progression de lecture sera effacée. Les fichiers téléchargés restent.",
       pageProgress: "Page {page}/{total}",
       finished: "Terminé",
+      markFinished: "Marquer comme lu",
+      unmarkFinished: "Enlever la coche « lu »",
     },
     settings: {
       connectionTitle: "Compte VK",
@@ -590,6 +594,8 @@ const translations: Record<Language, Translations> = {
       deleteMsg: "Delete {name}? Its reading progress will be erased. Downloaded files stay.",
       pageProgress: "Page {page}/{total}",
       finished: "Finished",
+      markFinished: "Mark as read",
+      unmarkFinished: "Remove the read check",
     },
     settings: {
       connectionTitle: "VK Account",
@@ -815,6 +821,8 @@ const translations: Record<Language, Translations> = {
       deleteMsg: "Удалить {name}? Его прогресс чтения будет стерт. Скачанные файлы останутся.",
       pageProgress: "Стр. {page}/{total}",
       finished: "Прочитано",
+      markFinished: "Отметить как прочитанное",
+      unmarkFinished: "Снять отметку «прочитано»",
     },
     settings: {
       connectionTitle: "Аккаунт VK",

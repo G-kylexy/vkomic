@@ -12,7 +12,7 @@ import { Section } from "../components/Section";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { useAppData } from "../context/AppDataContext";
 import { useVk } from "../context/VkContext";
-import { useProfiles, titleProgressKey, parseProgress } from "../context/ProfileContext";
+import { useProfiles, titleProgressKey, titleFinishedKey, parseProgress } from "../context/ProfileContext";
 import { getT } from "../i18n";
 import { palette as defaultPalette, radius, spacing, tabAccents } from "../theme";
 import * as FolderService from "../services/FolderService";
@@ -47,10 +47,13 @@ type LibraryFileRowProps = {
   accentColor: string;
   folderLabel: string;
   progressLabel?: string;
+  finished: boolean;
+  finishedLabels: { mark: string; unmark: string };
   canDelete: boolean;
   onPress: (file: LocalFile) => void;
   onDelete: (file: LocalFile) => void;
   onShare: (file: LocalFile) => void;
+  onToggleFinished: (file: LocalFile) => void;
 };
 
 const SkeletonRow = React.memo<{ styles: any, palette: typeof defaultPalette }>(({ styles, palette: p }) => {
@@ -115,8 +118,8 @@ const useFolderCover = (file: LocalFile): string | null => {
 };
 
 const LibraryFileRow = React.memo<LibraryFileRowProps>(({
-  file: f, palette: p, styles, accentColor, folderLabel, progressLabel, canDelete,
-  onPress, onDelete, onShare,
+  file: f, palette: p, styles, accentColor, folderLabel, progressLabel, finished, finishedLabels, canDelete,
+  onPress, onDelete, onShare, onToggleFinished,
 }) => {
   const isGrid = styles.fileContainer.width !== undefined;
   const cover = useFolderCover(f);
@@ -158,6 +161,22 @@ const LibraryFileRow = React.memo<LibraryFileRowProps>(({
         </Pressable>
         {!f.isDirectory && (
           <View style={styles.actionsRow}>
+            {f.name.toLowerCase().endsWith(".pdf") && (
+              <Pressable
+                style={({ pressed }) => [
+                  styles.finishedBtn,
+                  finished && styles.finishedBtnOn,
+                  pressed && { opacity: 0.7 },
+                ]}
+                hitSlop={8}
+                accessibilityRole="checkbox"
+                accessibilityState={{ checked: finished }}
+                accessibilityLabel={finished ? finishedLabels.unmark : finishedLabels.mark}
+                onPress={() => onToggleFinished(f)}
+              >
+                <Ionicons name="checkmark" size={finished ? 18 : 16} color={finished ? "#fff" : p.subtle} />
+              </Pressable>
+            )}
             <Pressable
               style={({ pressed }) => [
                 styles.deleteBtn,
@@ -206,7 +225,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({ isActive = false }
   const {
     profiles, activeProfile, isMainProfile, switchProfile,
   } = useProfiles();
-  const [progressByName, setProgressByName] = useState<Record<string, string>>({});
+  const [progressByName, setProgressByName] = useState<Record<string, { label?: string; finished: boolean }>>({});
 
   const [files, setFiles] = useState<LocalFile[]>([]);
   const [isLoading, setIsLoading] = useState(false);
@@ -640,23 +659,56 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({ isActive = false }
     const pdfs = visibleFiles.filter((f) => !f.isDirectory && f.name.toLowerCase().endsWith(".pdf"));
     if (pdfs.length === 0) { setProgressByName({}); return; }
     let cancelled = false;
-    AsyncStorage.multiGet(pdfs.map((f) => titleProgressKey(activeProfile.id, f.name)))
+    AsyncStorage.multiGet(pdfs.flatMap((f) => [
+      titleProgressKey(activeProfile.id, f.name),
+      titleFinishedKey(activeProfile.id, f.name),
+    ]))
       .then((pairs) => {
         if (cancelled) return;
-        const next: Record<string, string> = {};
-        pairs.forEach(([, raw], i) => {
-          const progress = parseProgress(raw);
-          if (!progress) return;
-          const { page, total } = progress;
-          next[pdfs[i].name] = total && page >= total - 1
-            ? t.profiles.finished
-            : t.profiles.pageProgress.replace("{page}", String(page + 1)).replace("{total}", total ? String(total) : "?");
+        const next: Record<string, { label?: string; finished: boolean }> = {};
+        pdfs.forEach((f, i) => {
+          const progress = parseProgress(pairs[i * 2][1]);
+          const mark = pairs[i * 2 + 1][1];
+          const atLastPage = !!progress?.total && progress.page >= progress.total - 1;
+          // La coche posée ou enlevée par le lecteur l'emporte sur la position.
+          const finished = mark === "1" || (mark !== "0" && atLastPage);
+          if (!progress && !finished) return;
+          next[f.name] = {
+            finished,
+            label: finished
+              ? t.profiles.finished
+              : progress
+                ? t.profiles.pageProgress.replace("{page}", String(progress.page + 1)).replace("{total}", progress.total ? String(progress.total) : "?")
+                : undefined,
+          };
         });
         setProgressByName(next);
       })
       .catch(() => { });
     return () => { cancelled = true; };
   }, [isActive, readingFile, visibleFiles, activeProfile.id, t]);
+
+  // Pose ou enlève la coche « lu » du profil actif, sans toucher à la position.
+  const onToggleFinished = useCallback((file: LocalFile) => {
+    const finished = !progressByName[file.name]?.finished;
+    AsyncStorage.setItem(titleFinishedKey(activeProfile.id, file.name), finished ? "1" : "0").catch(() => { });
+    AsyncStorage.getItem(titleProgressKey(activeProfile.id, file.name))
+      .catch(() => null)
+      .then((raw) => {
+        const progress = parseProgress(raw);
+        const label = finished
+          ? t.profiles.finished
+          : progress
+            ? t.profiles.pageProgress.replace("{page}", String(progress.page + 1)).replace("{total}", progress.total ? String(progress.total) : "?")
+            : undefined;
+        setProgressByName((prev) => ({ ...prev, [file.name]: { finished, label } }));
+      });
+  }, [progressByName, activeProfile.id, t]);
+
+  const finishedLabels = useMemo(
+    () => ({ mark: t.profiles.markFinished, unmark: t.profiles.unmarkFinished }),
+    [t],
+  );
 
   const totalSize = useMemo(() => {
     const bytes = visibleFiles.reduce((acc, f) => acc + (f.size || 0), 0);
@@ -671,13 +723,16 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({ isActive = false }
       styles={styles}
       accentColor={accent.accent}
       folderLabel={t.common.folder}
-      progressLabel={progressByName[f.name]}
+      progressLabel={progressByName[f.name]?.label}
+      finished={!!progressByName[f.name]?.finished}
+      finishedLabels={finishedLabels}
       canDelete={isMainProfile}
       onPress={onFilePress}
       onDelete={onDeletePress}
       onShare={onSharePress}
+      onToggleFinished={onToggleFinished}
     />
-  ), [p, styles, accent, onFilePress, onDeletePress, onSharePress, progressByName, isMainProfile, t]);
+  ), [p, styles, accent, onFilePress, onDeletePress, onSharePress, onToggleFinished, finishedLabels, progressByName, isMainProfile, t]);
 
   return (
     <View style={styles.container}>
@@ -1090,6 +1145,19 @@ const stylesWithPalette = (p: typeof defaultPalette, a: AccentType, screenWidth:
       fontWeight: "800",
     },
 
+    finishedBtn: {
+      width: 26,
+      height: 26,
+      borderRadius: 13,
+      alignItems: "center",
+      justifyContent: "center",
+      borderWidth: 1.5,
+      borderColor: `${p.border}80`,
+    },
+    finishedBtnOn: {
+      backgroundColor: "#22c55e",
+      borderColor: "#22c55e",
+    },
     deleteBtn: {
       width: 38,
       height: 38,
