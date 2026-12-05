@@ -443,18 +443,30 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ uri, title, onClose 
 
     const keyExtractor = useCallback((item: number) => `page_${item}`, []);
 
+    if (documentError) {
+        return (
+            <View style={[styles.container, { backgroundColor: "#000", justifyContent: 'center', alignItems: 'center' }]}>
+                <Pressable
+                    onPress={onClose}
+                    style={[styles.backBtn, { position: "absolute", top: insets.top + 10, left: spacing.md }]}
+                    accessibilityLabel={t.reader.back}
+                >
+                    <Ionicons name="close" size={24} color={p.text} />
+                </Pressable>
+                <View style={styles.errorContainer}>
+                    <Ionicons name="alert-circle-outline" size={48} color={p.danger} />
+                    <Text style={[styles.errorText, { color: p.text }]}>
+                        {t.reader.openError}
+                    </Text>
+                </View>
+            </View>
+        );
+    }
+
     if (!documentLoaded) {
         return (
             <View style={[styles.container, { backgroundColor: "#000", justifyContent: 'center', alignItems: 'center' }]}>
                 <ActivityIndicator size="large" color={p.primaryBright} />
-                {documentError && (
-                    <View style={styles.errorContainer}>
-                        <Ionicons name="alert-circle-outline" size={48} color={p.danger} />
-                        <Text style={[styles.errorText, { color: p.text }]}>
-                            {t.reader.openError}
-                        </Text>
-                    </View>
-                )}
             </View>
         );
     }

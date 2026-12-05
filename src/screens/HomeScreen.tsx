@@ -1,7 +1,6 @@
 import { useMemo, memo, useCallback, useEffect, useRef } from "react";
 import {
   ActivityIndicator,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -310,12 +309,9 @@ const FileRow = memo<FileRowProps>(({
               ]}
               onPress={() => {
                 if (d?.status === "completed") {
-                  if (node.extension?.toLowerCase() === "pdf" && d.path) {
-                    // Add file:// prefix for Android raw paths
-                    const fileUri = Platform.OS === "android" && !d.path.startsWith("file://")
-                      ? `file://${d.path}`
-                      : d.path;
-                    onOpen({ uri: fileUri, title: node.title });
+                  if (["pdf", "cbz", "cbr"].includes(node.extension?.toLowerCase() ?? "") && d.path) {
+                    // Le lecteur accepte tel quel un chemin, un file:// ou un content:// (dossier SAF).
+                    onOpen({ uri: d.path, title: node.title });
                   } else {
                     onNavigateLibrary();
                   }
