@@ -1,4 +1,4 @@
-import { useMemo, memo, useCallback, useEffect, useRef } from "react";
+import { useMemo, memo, useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Platform,
@@ -11,13 +11,14 @@ import {
   BackHandler,
   useWindowDimensions,
   TouchableOpacity,
+  Image,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
 import { FlashList, FlashListRef } from "@shopify/flash-list";
 
 import { TabId } from "../components/BottomNav";
-import { getT, formatFilesCount, formatResultsCount } from "../i18n";
+import { getT, formatFilesCount, formatResultsCount, formatMessagesCount, formatLastActivity, Language } from "../i18n";
 import { useAppData, useDownloads } from "../context/AppDataContext";
 import { useVk } from "../context/VkContext";
 import { useVkSignIn } from "../hooks/useVkSignIn";
@@ -79,6 +80,8 @@ const stylesWithPalette = (p: typeof defaultPalette, a: AccentType, screenWidth:
     breadcrumbInner: { flexDirection: "row", alignItems: "center", paddingRight: spacing.sm },
     crumb: { flexDirection: "row", alignItems: "center", gap: 6, marginRight: 8, flexShrink: 0, backgroundColor: `${p.surface}`, paddingHorizontal: 12, paddingVertical: 10, borderRadius: radius.md, borderWidth: 1, borderColor: `${p.border}50`, minHeight: 40 },
     crumbText: { color: p.muted, fontSize: 14, fontWeight: "700" },
+    sortPill: { flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0, backgroundColor: p.surface, paddingHorizontal: 12, paddingVertical: 10, borderRadius: radius.md, borderWidth: 1, borderColor: `${p.border}50`, minHeight: 40 },
+    sortPillActive: { backgroundColor: `${a.accent}25`, borderColor: `${a.accent}80` },
     container: { flex: 1 },
     content: { paddingHorizontal: spacing.lg },
     listHeader: { gap: spacing.xs, paddingBottom: spacing.xs },
@@ -99,12 +102,14 @@ const stylesWithPalette = (p: typeof defaultPalette, a: AccentType, screenWidth:
     folderGridRow: { flexDirection: "row", gap: gap, marginBottom: gap },
     folderGridRowLast: { marginBottom: spacing.lg },
     folderRow: {
-      flexDirection: isTablet ? "column" : "row",
-      alignItems: isTablet ? "flex-start" : "center",
+      flexDirection: "row", // jaquette à gauche, titre à droite, aussi sur tablette
+      alignItems: "center",
       backgroundColor: p.card,
       borderRadius: radius.xl,
       paddingHorizontal: isTablet ? spacing.lg : spacing.xl,
-      paddingVertical: isTablet ? spacing.lg : spacing.lg + 4,
+      // Peu de marge en haut et en bas : la jaquette occupe la hauteur de la carte
+      // et 3 rangées tiennent en entier sur tablette.
+      paddingVertical: spacing.xs,
       gap: isTablet ? spacing.md : spacing.lg,
       minHeight: isTablet ? 120 : 96,
       width: itemWidth,
@@ -112,7 +117,13 @@ const stylesWithPalette = (p: typeof defaultPalette, a: AccentType, screenWidth:
       borderColor: `${p.border}50`
     },
     folderRowIcon: { width: 44, height: 44, borderRadius: radius.md, backgroundColor: `${a.accent}15`, borderWidth: 1, borderColor: `${a.accent}30`, alignItems: "center", justifyContent: "center" },
-    folderRowTitle: { flex: 1, color: p.text, fontSize: isTablet ? 14 : 16, fontWeight: "900" },
+    folderRowChevron: { display: isTablet ? "none" : "flex" },
+    folderRowText: { flex: 1, gap: 6 },
+    folderRowStars: { flexDirection: "row", alignItems: "center", gap: 2, marginTop: 5 },
+    folderRowDate: { flexDirection: "row", alignItems: "center", gap: 5 },
+    folderRowDateText: { color: p.subtle, fontSize: 12, fontWeight: "700" },
+    folderRowStats: { color: p.muted, fontSize: 12, fontWeight: "700", marginLeft: 6 },
+    folderRowTitle: { color: p.text, fontSize: isTablet ? 14 : 16, fontWeight: "900" },
     searchCountRow: { flexDirection: "row", alignItems: "center", gap: 4, marginBottom: spacing.xs },
     searchCountText: { color: a.accentBright, fontSize: 11, fontWeight: "800", textTransform: "uppercase" },
     fileBoxTop: {
@@ -172,6 +183,8 @@ const stylesWithPalette = (p: typeof defaultPalette, a: AccentType, screenWidth:
     progressContainer: { height: 14, backgroundColor: p.surface, borderRadius: 7, overflow: "hidden", marginTop: 2, flexDirection: "row", alignItems: "center", borderWidth: 1, borderColor: `${p.border}50` },
     progressBar: { height: "100%" },
     progressText: { position: "absolute", width: "100%", textAlign: "center", fontSize: 9, fontWeight: "900", color: p.text },
+    // Jaquette au format BD (ratio ~1,4), plus grande sur tablette.
+    coverThumb: { width: isTablet ? 84 : 64, height: isTablet ? 118 : 90, borderRadius: radius.sm, borderWidth: 1, borderColor: `${p.border}50`, backgroundColor: p.surface },
     iconTile: { width: 38, height: 38, borderRadius: radius.sm, backgroundColor: p.surface, borderWidth: 1, borderColor: `${p.border}80`, alignItems: "center", justifyContent: "center" },
     loadingOverlay: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, backgroundColor: "rgba(0,0,0,0.45)", alignItems: "center", justifyContent: "center", padding: spacing.lg },
     loadingCard: { backgroundColor: p.surface, borderRadius: radius.lg, borderWidth: 1, borderColor: `${p.border}80`, padding: spacing.lg, alignItems: "center", gap: 10, minWidth: 200 },
@@ -186,9 +199,20 @@ type FolderRowProps = {
   accent: AccentType;
   styles: ReturnType<typeof stylesWithPalette>;
   onPress: (node: VkNode) => void | Promise<void>;
+  /** 1 à 5 étoiles selon les J'aime, par rapport aux autres séries du dossier. */
+  stars?: number;
+  showDate: boolean;
+  language: Language;
 };
 
-const FolderRow = memo<FolderRowProps>(({ node, palette: p, accent, styles, onPress }) => {
+const STAR_COLOR = "#F5B301";
+/** Dernier message il y a moins de 7 jours : mis en avant. */
+const isRecent = (unixSeconds: number) => Date.now() - unixSeconds * 1000 < 7 * 86400000;
+
+type SortMode = "name" | "likes" | "date";
+const NEXT_SORT: Record<SortMode, SortMode> = { name: "likes", likes: "date", date: "name" };
+
+const FolderRow = memo<FolderRowProps>(({ node, palette: p, accent, styles, onPress, stars, showDate, language }) => {
   const handlePress = useCallback(() => void onPress(node), [node, onPress]);
   const iconName = node.type === "category" ? "albums" : "folder-open";
 
@@ -203,12 +227,36 @@ const FolderRow = memo<FolderRowProps>(({ node, palette: p, accent, styles, onPr
       accessibilityLabel={`Ouvrir le dossier ${node.title}`}
       accessibilityHint="Appuyez pour voir le contenu"
     >
-      <View style={styles.folderRowIcon}>
-        <Ionicons name={iconName as any} size={20} color={accent.accentBright} />
+      {node.coverUrl ? (
+        <Image source={{ uri: node.coverUrl }} style={styles.coverThumb} resizeMode="cover" />
+      ) : (
+        <View style={styles.folderRowIcon}>
+          <Ionicons name={iconName as any} size={20} color={accent.accentBright} />
+        </View>
+      )}
+      <View style={styles.folderRowText}>
+        <Text style={styles.folderRowTitle} numberOfLines={2}>{node.title}</Text>
+        {stars !== undefined && node.likes !== undefined && (
+          <View style={styles.folderRowStars} accessibilityLabel={`${stars} / 5`}>
+            {[1, 2, 3, 4, 5].map((i) => (
+              <Ionicons key={i} name={i <= stars ? "star" : "star-outline"} size={13} color={STAR_COLOR} />
+            ))}
+            <Text style={styles.folderRowStats} numberOfLines={1}>
+              {node.likes} ♥ · {formatMessagesCount(node.messages ?? 0, language)}
+            </Text>
+          </View>
+        )}
+        {showDate && node.updated ? (
+          <View style={styles.folderRowDate}>
+            <Ionicons name="time-outline" size={13} color={isRecent(node.updated) ? accent.accentBright : p.subtle} />
+            <Text style={[styles.folderRowDateText, isRecent(node.updated) && { color: accent.accentBright }]} numberOfLines={1}>
+              {formatLastActivity(node.updated, language)}
+            </Text>
+          </View>
+        ) : null}
       </View>
-      <Text style={styles.folderRowTitle} numberOfLines={2}>{node.title}</Text>
-      {/* Sur tablette on cache peut-être le chevron car c'est plus une carte */}
-      {styles.folderRow.flexDirection === 'row' && <Ionicons name="chevron-forward" size={16} color={p.subtle} />}
+      {/* Sur tablette, les cartes en grille sont trop étroites pour le chevron */}
+      <Ionicons name="chevron-forward" size={16} color={p.subtle} style={styles.folderRowChevron} />
     </Pressable>
   );
 });
@@ -244,9 +292,13 @@ const FileRow = memo<FileRowProps>(({
   return (
     <View style={styles.fileRowContainer}>
       <View style={styles.fileRow}>
-        <View style={[styles.iconTile, { backgroundColor: fileTheme.bg, borderColor: `${fileTheme.color}30` }]}>
-          <Ionicons name={fileTheme.icon as any} size={20} color={fileTheme.color} />
-        </View>
+        {node.coverUrl ? (
+          <Image source={{ uri: node.coverUrl }} style={styles.coverThumb} resizeMode="cover" />
+        ) : (
+          <View style={[styles.iconTile, { backgroundColor: fileTheme.bg, borderColor: `${fileTheme.color}30` }]}>
+            <Ionicons name={fileTheme.icon as any} size={20} color={fileTheme.color} />
+          </View>
+        )}
         <View style={styles.fileText}>
           <Text style={styles.fileTitle} numberOfLines={2}>{node.title}</Text>
           <Text style={styles.fileSub} numberOfLines={1}>
@@ -440,10 +492,36 @@ export const HomeScreen: React.FC<{ isActive?: boolean, onNavigate?: (tab: TabId
     });
   }, [displayNodes]);
 
-  const folderNodes = useMemo(
+  const [sortMode, setSortMode] = useState<SortMode>("name");
+  const rawFolderNodes = useMemo(
     () => uniqueDisplayNodes.filter((n: VkNode) => n.type !== "file"),
     [uniqueDisplayNodes],
   );
+  // Racine : catégories ; 1er niveau : genres. Ni étoiles, ni date, ni tri avant le 2e niveau.
+  const showSeriesStats = !isSearching && navPath.length >= 2;
+  const hasLikes = showSeriesStats && rawFolderNodes.some((n) => n.likes !== undefined);
+  const folderNodes = useMemo(() => {
+    // Séries sans valeur connue à la fin, dans leur ordre d'origine (tri stable).
+    if (!showSeriesStats) return rawFolderNodes;
+    if (sortMode === "likes") return [...rawFolderNodes].sort((a, b) => (b.likes ?? -1) - (a.likes ?? -1));
+    if (sortMode === "date") return [...rawFolderNodes].sort((a, b) => (b.updated ?? -1) - (a.updated ?? -1));
+    return rawFolderNodes;
+  }, [rawFolderNodes, sortMode, showSeriesStats]);
+
+  // Étoiles relatives au dossier : 5 pour le cinquième des séries les plus aimées,
+  // 1 pour le cinquième le moins aimé.
+  const starsById = useMemo(() => {
+    const likes = rawFolderNodes.map((n) => n.likes).filter((l): l is number => l !== undefined).sort((a, b) => a - b);
+    const map = new Map<string, number>();
+    if (!showSeriesStats || likes.length === 0) return map;
+    rawFolderNodes.forEach((n) => {
+      if (n.likes === undefined) return;
+      let below = 0;
+      while (below < likes.length && likes[below] < n.likes) below++;
+      map.set(n.id, n.likes === 0 ? 1 : Math.min(5, 1 + Math.floor((below / likes.length) * 5)));
+    });
+    return map;
+  }, [rawFolderNodes, showSeriesStats]);
   const fileNodes = useMemo(
     () => uniqueDisplayNodes.filter((n: VkNode) => n.type === "file"),
     [uniqueDisplayNodes],
@@ -493,7 +571,7 @@ export const HomeScreen: React.FC<{ isActive?: boolean, onNavigate?: (tab: TabId
   const currentFolderId = navPath[navPath.length - 1]?.id;
   useEffect(() => {
     listRef.current?.scrollToOffset({ offset: 0, animated: false });
-  }, [currentFolderId]);
+  }, [currentFolderId, sortMode]);
 
   const openLibrary = useCallback(() => onNavigate?.("library"), [onNavigate]);
 
@@ -502,7 +580,7 @@ export const HomeScreen: React.FC<{ isActive?: boolean, onNavigate?: (tab: TabId
       return (
         <View style={[styles.folderGridRow, item.isLast && styles.folderGridRowLast]}>
           {item.nodes.map((node) => (
-            <FolderRow key={node.id} node={node} palette={p} accent={accent} styles={styles} onPress={openNode} />
+            <FolderRow key={node.id} node={node} palette={p} accent={accent} styles={styles} onPress={openNode} stars={starsById.get(node.id)} showDate={showSeriesStats} language={language} />
           ))}
         </View>
       );
@@ -548,7 +626,7 @@ export const HomeScreen: React.FC<{ isActive?: boolean, onNavigate?: (tab: TabId
       </View>
     );
   }, [
-    styles, p, accent, t, language, openNode, fileNodes, isAnyFileActive, findDownloadState, openLibrary,
+    styles, p, accent, t, language, openNode, starsById, fileNodes, isAnyFileActive, findDownloadState, openLibrary,
     addDownload, pauseDownload, resumeDownload, cancelDownload, cancelAll, downloadAll, setReadingFile,
   ]);
 
@@ -618,6 +696,25 @@ export const HomeScreen: React.FC<{ isActive?: boolean, onNavigate?: (tab: TabId
             );
           })}
         </ScrollView>
+        {hasLikes && (
+          <TouchableOpacity
+            style={[styles.sortPill, sortMode !== "name" && styles.sortPillActive]}
+            onPress={() => setSortMode((m) => NEXT_SORT[m])}
+            hitSlop={8}
+            activeOpacity={0.6}
+            accessibilityRole="button"
+            accessibilityState={{ selected: sortMode !== "name" }}
+          >
+            <Ionicons
+              name={sortMode === "likes" ? "heart" : sortMode === "date" ? "time" : "text-outline"}
+              size={16}
+              color={sortMode !== "name" ? accent.accentBright : p.muted}
+            />
+            <Text style={[styles.crumbText, sortMode !== "name" && { color: accent.accentBright }]}>
+              {sortMode === "likes" ? t.browser.sortByLikes : sortMode === "date" ? t.browser.sortByDate : t.browser.sortByName}
+            </Text>
+          </TouchableOpacity>
+        )}
       </View>
 
       <View style={styles.searchBarContainer}>

@@ -4,7 +4,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as FileSystem from "expo-file-system/legacy";
 import ReactNativeBlobUtil from "react-native-blob-util";
 
-import { expandNodesStructure, fetchNodeContent, fetchRootIndex, fetchFolderTreeUpToDepth, getDocumentDownloadUrl } from "../services/vk-service";
+import { expandNodesStructure, fetchTopicCovers, fetchTopicStats, fetchNodeContent, fetchRootIndex, fetchFolderTreeUpToDepth, getDocumentDownloadUrl } from "../services/vk-service";
 import * as FolderService from "../services/FolderService";
 import * as NativeNotification from "../services/NativeNotification";
 import { nativeDownload } from "../services/NativeDownload";
@@ -87,6 +87,19 @@ const STORAGE_KEYS = {
 };
 
 const DOWNLOAD_DIR_NAME = "vkomic-downloads";
+
+// Cache des jaquettes et stats VK par série (id du nœud).
+const TOPIC_META_KEY = "vk_topic_meta_v1";
+const STATS_TTL_MS = 6 * 60 * 60 * 1000;
+const COVER_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+type TopicMeta = {
+  coverUrl?: string;
+  coverAt?: number;
+  likes?: number;
+  messages?: number;
+  updated?: number;
+  statsAt?: number;
+};
 const VK_DOWNLOAD_HEADERS = {
   "User-Agent": "Vkomic/1.4.2 (+https://github.com/G-kylexy/vkomic)",
   Accept: "*/*",
@@ -258,6 +271,18 @@ const mergeTrees = (fresh: VkNode[], existing: VkNode[]): VkNode[] => {
 
 const clearSpeed = (speedRef: React.RefObject<Map<string, { bytes: number; at: number }>>, id: string) => {
   speedRef.current?.delete(id);
+};
+
+const resolvePath = (nodes: VkNode[] | null, targetId: string, currentPath: VkNode[] = []): VkNode[] | null => {
+  if (!nodes) return null;
+  for (const n of nodes) {
+    if (n.id === targetId) return [...currentPath, n];
+    if (n.children) {
+      const found = resolvePath(n.children, targetId, [...currentPath, n]);
+      if (found) return found;
+    }
+  }
+  return null;
 };
 
 // Single source of truth for temp file path - used by both processDownload and resumeDownload
@@ -517,8 +542,21 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({
   };
 
   const runAndroidDownload = async (item: DownloadItem) => {
-    const dir = getDownloadDirUri();
-    const isSaf = dir && isSafUri(dir);
+    const rootDir = getDownloadDirUri();
+    const isSaf = !!rootDir && isSafUri(rootDir);
+    let dir = rootDir;
+
+    // One folder per comic: "truc/<fichier>". A resumed download already has its
+    // document URI, so the folder only matters for new files.
+    const subFolder = item.subFolder ? safeFilename(item.subFolder).replace(/^[\s.]+|[\s.]+$/g, "") : "";
+    if (subFolder && rootDir) {
+      if (isSaf) {
+        dir = await nativeDownload.ensureSafSubfolder(rootDir, subFolder);
+      } else {
+        dir = `${rootDir}/${subFolder}`;
+        await ensureDir(dir);
+      }
+    }
 
     const downloadUrl = await resolveDownloadUrl(item);
 
@@ -604,7 +642,7 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({
       };
 
       try {
-        if (isSaf && nativeDownload.isAvailable()) {
+        if (isSaf && dir && nativeDownload.isAvailable()) {
           console.log(`[NativeDownload] Starting direct SAF download for ${item.title} -> ${dir}`);
           const existingSafUri = (item.path && item.path.startsWith("content://")) ? item.path : undefined;
           await nativeDownload.startDownloadToSaf(item.id, downloadUrl, dir, fileName, mimeType, callbacks, existingSafUri);
@@ -626,6 +664,25 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({
                   if (finalUri) finalPath = finalUri;
                 } catch (e) {
                   console.warn("[NativeDownload] SAF finalization failed:", e);
+                }
+              } else if (dir) {
+                queueProgressUpdate(item.id, { progress: 99, speed: "Finalisation..." });
+                const fs = ReactNativeBlobUtil.fs;
+                const target = `${dir}/${fileName}`;
+                const copying = `${target}.copying`;
+                try {
+                  if (await fs.exists(copying)) await fs.unlink(copying);
+                  await fs.cp(tempPath, copying);
+                  const [src, dst] = await Promise.all([fs.stat(tempPath), fs.stat(copying)]);
+                  if (Number(src.size) !== Number(dst.size)) {
+                    throw new Error(`size mismatch ${src.size} != ${dst.size}`);
+                  }
+                  await fs.mv(copying, target);
+                  await fs.unlink(tempPath).catch(() => {});
+                  finalPath = target;
+                } catch (e) {
+                  await fs.unlink(copying).catch(() => {});
+                  console.warn("[NativeDownload] Move to download folder failed:", e);
                 }
               }
 
@@ -897,18 +954,6 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({
     if (isTokenInvalid) { setError(t.browser.errorSessionExpired); return; }
     setError(null);
 
-    const resolvePath = (nodes: VkNode[] | null, targetId: string, currentPath: VkNode[] = []): VkNode[] | null => {
-      if (!nodes) return null;
-      for (const n of nodes) {
-        if (n.id === targetId) return [...currentPath, n];
-        if (n.children) {
-          const found = resolvePath(n.children, targetId, [...currentPath, n]);
-          if (found) return found;
-        }
-      }
-      return null;
-    };
-
     let initialNewPath: VkNode[] | null = null;
     const isSearching = searchQuery.trim().length > 0;
 
@@ -924,19 +969,24 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({
       setIsLoadingNode(true);
       try {
         const loaded = await fetchNodeContent(token, node);
+        let tree: VkNode[] | null = null;
         if (syncedData) {
           const updateTree = (nodes: VkNode[]): VkNode[] => nodes.map(n => {
             if (n.id === loaded.id) return mergeTrees([loaded], [n])[0];
             if (n.children) return { ...n, children: updateTree(n.children) };
             return n;
           });
-          setSyncedData(updateTree(syncedData));
+          tree = updateTree(syncedData);
+          setSyncedData(tree);
         }
+        // Les dossiers parents du chemin sont des copies : on les reprend dans l'arbre
+        // à jour, sinon en revenant en arrière la série n'aurait pas sa jaquette.
+        const fresh = (n: VkNode) => (tree && resolvePath(tree, n.id)?.slice(-1)[0]) || n;
 
         if (initialNewPath) {
-          setNavPath([...initialNewPath.slice(0, -1), loaded]);
+          setNavPath([...initialNewPath.slice(0, -1).map(fresh), loaded]);
         } else {
-          setNavPath((prev) => [...prev, loaded]);
+          setNavPath((prev) => [...prev.map(fresh), loaded]);
         }
       } catch (err) {
         setError(describeVkError(err, t, t.browser.errorLoad));
@@ -1085,6 +1135,121 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({
   const currentFolder = navPath.length > 0 ? navPath[navPath.length - 1] : null;
   const rawCurrentNodes = (currentFolder?.children ?? syncedData ?? []) as VkNode[];
 
+  /**
+   * Applique des champs à des nœuds de l'arbre et du chemin, par id. Ne recrée que
+   * les nœuds modifiés et leurs parents (l'arbre compte des milliers de séries).
+   */
+  const patchNodes = (
+    patches: Record<string, Partial<VkNode>>,
+    accept: (n: VkNode) => boolean = () => true,
+  ) => {
+    const apply = (nodes: VkNode[]): VkNode[] => {
+      let changed = false;
+      const next = nodes.map((n) => {
+        const patch = patches[n.id] && accept(n) ? patches[n.id] : undefined;
+        const children = n.children ? apply(n.children) : n.children;
+        if (!patch && children === n.children) return n;
+        changed = true;
+        return { ...n, ...patch, children };
+      });
+      return changed ? next : nodes;
+    };
+    setSyncedData((prev) => (prev ? apply(prev) : prev));
+    setNavPath((prev) => apply(prev));
+  };
+
+  /*
+   * Cache disque des jaquettes et stats des séries, séparé du catalogue : il survit
+   * aux synchronisations et s'affiche dès l'ouverture d'un dossier, avant VK.
+   * Les stats sont relues après STATS_TTL_MS, les jaquettes après COVER_TTL_MS.
+   */
+  const topicMetaRef = useRef<Record<string, TopicMeta>>({});
+  const [topicMetaLoaded, setTopicMetaLoaded] = useState(false);
+  const topicMetaSaveRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    AsyncStorage.getItem(TOPIC_META_KEY)
+      .then((raw) => { if (raw) topicMetaRef.current = JSON.parse(raw) || {}; })
+      .catch(() => { })
+      .finally(() => setTopicMetaLoaded(true));
+  }, []);
+  const recordTopicMeta = (entries: Record<string, TopicMeta>) => {
+    Object.entries(entries).forEach(([id, meta]) => {
+      topicMetaRef.current[id] = { ...topicMetaRef.current[id], ...meta };
+    });
+    if (topicMetaSaveRef.current) clearTimeout(topicMetaSaveRef.current);
+    topicMetaSaveRef.current = setTimeout(() => {
+      AsyncStorage.setItem(TOPIC_META_KEY, JSON.stringify(topicMetaRef.current)).catch(() => { });
+    }, 2000);
+  };
+
+  // Jaquettes et stats des séries affichées : d'abord le cache, puis VK pour ce qui
+  // manque ou a vieilli. Chaque série n'est demandée qu'une fois par session.
+  const coverRequestedRef = useRef(new Set<string>());
+  const statsRequestedRef = useRef(new Set<string>());
+  useEffect(() => {
+    // Racine : catégories ; 1er niveau : genres (sujets d'index). Les séries commencent au 2e niveau.
+    if (!topicMetaLoaded || navPath.length < 2) return;
+    const now = Date.now();
+    const series = rawCurrentNodes.filter((n) => n.type !== "file" && n.vkTopicId);
+    if (series.length === 0) return;
+
+    const fromCache: Record<string, Partial<VkNode>> = {};
+    series.forEach((n) => {
+      const meta = topicMetaRef.current[n.id];
+      if (!meta) return;
+      const patch: Partial<VkNode> = {};
+      if (!n.coverUrl && meta.coverUrl) patch.coverUrl = meta.coverUrl;
+      if (meta.statsAt && meta.statsAt > (n.statsAt ?? 0)) {
+        Object.assign(patch, { likes: meta.likes, messages: meta.messages, updated: meta.updated, statsAt: meta.statsAt });
+      }
+      if (Object.keys(patch).length > 0) fromCache[n.id] = patch;
+    });
+    if (Object.keys(fromCache).length > 0) patchNodes(fromCache);
+
+    if (!token || isTokenInvalid) return;
+    // Pas d'annulation : appliquer les résultats après avoir quitté le dossier est sans risque.
+    const needCovers = series.filter((n) => {
+      const meta = topicMetaRef.current[n.id];
+      const known = n.coverUrl || meta?.coverUrl || (meta?.coverAt && now - meta.coverAt < COVER_TTL_MS);
+      return !known && !coverRequestedRef.current.has(n.id);
+    });
+    if (needCovers.length > 0) {
+      needCovers.forEach((n) => coverRequestedRef.current.add(n.id));
+      const found = new Set<string>();
+      void fetchTopicCovers(token, needCovers, (covers) => {
+        const patches: Record<string, Partial<VkNode>> = {};
+        const metas: Record<string, TopicMeta> = {};
+        Object.entries(covers).forEach(([id, coverUrl]) => {
+          found.add(id);
+          patches[id] = { coverUrl };
+          metas[id] = { coverUrl, coverAt: Date.now() };
+        });
+        patchNodes(patches, (n) => !n.coverUrl);
+        recordTopicMeta(metas);
+      }).then(() => {
+        // Sans photo dans le sujet : on ne redemande pas avant COVER_TTL_MS.
+        const misses: Record<string, TopicMeta> = {};
+        needCovers.forEach((n) => { if (!found.has(n.id)) misses[n.id] = { coverAt: Date.now() }; });
+        if (Object.keys(misses).length > 0) recordTopicMeta(misses);
+      });
+    }
+
+    const needStats = series.filter((n) => {
+      const statsAt = Math.max(n.statsAt ?? 0, topicMetaRef.current[n.id]?.statsAt ?? 0);
+      return now - statsAt > STATS_TTL_MS && !statsRequestedRef.current.has(n.id);
+    });
+    if (needStats.length > 0) {
+      needStats.forEach((n) => statsRequestedRef.current.add(n.id));
+      void fetchTopicStats(token, needStats, (stats) => {
+        const statsAt = Date.now();
+        const patches: Record<string, Partial<VkNode>> = {};
+        Object.entries(stats).forEach(([id, st]) => { patches[id] = { ...st, statsAt }; });
+        patchNodes(patches);
+        recordTopicMeta(patches as Record<string, TopicMeta>);
+      });
+    }
+  }, [currentFolder?.id, rawCurrentNodes, token, isTokenInvalid, topicMetaLoaded]);
+
   const currentNodes = useMemo(() => {
     const q = normalizeText(debouncedQuery);
     if (!q) return rawCurrentNodes;
@@ -1146,6 +1311,19 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({
     });
   };
 
+  const downloadSubFolder = (node: VkNode) => {
+    const current = navPath.length > 0 ? navPath[navPath.length - 1] : null;
+    let parent: VkNode | null;
+    if (current?.children?.some((c) => c.id === node.id)) {
+      parent = current;
+    } else {
+      const path = resolvePath(syncedData, node.id);
+      parent = path && path.length > 1 ? path[path.length - 2] : null;
+    }
+    const name = parent?.title || node.title.replace(/\.[a-z0-9]{2,5}$/i, "");
+    return safeFilename(name).replace(/^[\s.]+|[\s.]+$/g, "") || undefined;
+  };
+
   const addDownload = async (node: VkNode) => {
     if (node.type !== "file" || !node.url) { setError(t.browser.errorNoUrl); return; }
     if (isBlockedFileType(node)) { setError(t.downloads.errorBlockedType); return; }
@@ -1167,6 +1345,7 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({
       vkOwnerId: node.vkOwnerId,
       vkDocId: node.vkDocId,
       vkAccessKey: node.vkAccessKey,
+      subFolder: downloadSubFolder(node),
     };
     setDownloads((prev) => [item, ...prev]);
     // Note: On ne notifie plus ici car le DownloadManager affiche sa propre notification avec barre de progression
