@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useRef, useCallback, type ReactNode } from "react";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { StatusBar } from "expo-status-bar";
 import { StyleSheet, View, ActivityIndicator, Animated, Platform, NativeModules } from "react-native";
@@ -7,6 +7,8 @@ import { BottomNav, TabId } from "./src/components/BottomNav";
 
 import { VkProvider, useVk } from "./src/context/VkContext";
 import { AppDataProvider, useAppData } from "./src/context/AppDataContext";
+import { ProfileProvider, useProfiles } from "./src/context/ProfileContext";
+import { getT } from "./src/i18n";
 import { ErrorBoundary } from "./src/components/ErrorBoundary";
 import { OfflineBanner } from "./src/components/OfflineBanner";
 import { HomeScreen } from "./src/screens/HomeScreen";
@@ -16,7 +18,9 @@ import { SettingsScreen } from "./src/screens/SettingsScreen";
 import { ReaderScreen } from "./src/screens/ReaderScreen";
 
 const AppContent = () => {
-  const { activePalette, isReady } = useVk();
+  const { activePalette, isReady: isVkReady } = useVk();
+  const { isReady: isProfileReady, activeProfile } = useProfiles();
+  const isReady = isVkReady && isProfileReady;
   const { readingFile, setReadingFile } = useAppData();
   const [activeTab, setActiveTab] = useState<TabId>("home");
   const fadeAnim = useRef(new Animated.Value(0)).current;
@@ -80,6 +84,7 @@ const AppContent = () => {
         {readingFile && (
           <View style={StyleSheet.absoluteFill}>
             <ReaderScreen
+              key={activeProfile.id}
               uri={readingFile.uri}
               title={readingFile.title}
               onClose={() => setReadingFile(null)}
@@ -91,6 +96,11 @@ const AppContent = () => {
   );
 };
 
+// Le profil principal porte un nom traduit.
+const ProfilesWithLanguage = ({ children }: { children: ReactNode }) => {
+  const { language } = useVk();
+  return <ProfileProvider mainName={getT(language).profiles.mainName}>{children}</ProfileProvider>;
+};
 
 export default function App() {
   return (
@@ -98,9 +108,11 @@ export default function App() {
       <SafeAreaProvider>
         <ErrorBoundary>
           <VkProvider>
-            <AppDataProvider>
-              <AppContent />
-            </AppDataProvider>
+            <ProfilesWithLanguage>
+              <AppDataProvider>
+                <AppContent />
+              </AppDataProvider>
+            </ProfilesWithLanguage>
           </VkProvider>
         </ErrorBoundary>
       </SafeAreaProvider>
