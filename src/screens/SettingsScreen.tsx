@@ -19,6 +19,7 @@ import { ConfirmDialog } from "../components/ConfirmDialog";
 import { useVk } from "../context/VkContext";
 import { useVkSignIn } from "../hooks/useVkSignIn";
 import { useAppData } from "../context/AppDataContext";
+import { useProfiles, Profile } from "../context/ProfileContext";
 import { getT, Language } from "../i18n";
 import { radius, spacing, tabAccents } from "../theme";
 import { requestFolderPermission, getFolderDisplayName } from "../services/FolderService";
@@ -42,6 +43,14 @@ export const SettingsScreen: React.FC = () => {
   } = useVk();
 
   const { resetLibrary, clearCache } = useAppData();
+  const { profiles, activeProfile, switchProfile, addProfile, removeProfile } = useProfiles();
+  const [newProfileName, setNewProfileName] = useState("");
+  const [profileToDelete, setProfileToDelete] = useState<Profile | null>(null);
+
+  const handleAddProfile = async () => {
+    const created = await addProfile(newProfileName);
+    if (created) setNewProfileName("");
+  };
 
   const t = getT(language);
   const accent = tabAccents.settings;
@@ -213,6 +222,63 @@ export const SettingsScreen: React.FC = () => {
           </Pressable>
         </Section>
 
+        <Section title={t.profiles.title}>
+          <Text style={[styles.inlineText, { color: palette.muted, fontSize: 12 }]}>{t.profiles.hint}</Text>
+          {profiles.map((profile) => {
+            const active = profile.id === activeProfile.id;
+            return (
+              <View key={profile.id} style={styles.cardItemRow}>
+                <Pressable
+                  style={[styles.rowText, { flexDirection: "row", alignItems: "center", gap: 10 }]}
+                  accessibilityLabel={t.profiles.switchTo.replace("{name}", profile.name)}
+                  onPress={() => void switchProfile(profile.id)}
+                >
+                  <Ionicons
+                    name={active ? "radio-button-on" : "radio-button-off"}
+                    size={20}
+                    color={active ? accent.accentBright : palette.subtle}
+                  />
+                  <Text style={[styles.label, { color: palette.text }]}>{profile.name}</Text>
+                  {active && (
+                    <Text style={[styles.inlineText, { color: accent.accentBright, fontSize: 12, fontWeight: "800" }]}>
+                      {t.profiles.active}
+                    </Text>
+                  )}
+                </Pressable>
+                {profile.id !== profiles[0].id && (
+                  <Pressable hitSlop={8} onPress={() => setProfileToDelete(profile)}>
+                    <Ionicons name="trash-outline" size={18} color={palette.danger} />
+                  </Pressable>
+                )}
+              </View>
+            );
+          })}
+          <View style={[styles.rowInputs, { alignItems: "center" }]}>
+            <TextInput
+              value={newProfileName}
+              onChangeText={setNewProfileName}
+              placeholder={t.profiles.addPlaceholder}
+              placeholderTextColor={palette.subtle}
+              maxLength={30}
+              returnKeyType="done"
+              onSubmitEditing={() => void handleAddProfile()}
+              style={[styles.input, { flex: 1, backgroundColor: palette.surface, borderColor: `${palette.border}80`, color: palette.text }]}
+            />
+            <Pressable
+              style={({ pressed }: { pressed: boolean }) => [
+                styles.input,
+                { backgroundColor: `${accent.accent}20`, borderColor: `${accent.accent}40`, flexDirection: "row", alignItems: "center", gap: 6 },
+                (pressed || !newProfileName.trim()) && { opacity: 0.5 },
+              ]}
+              disabled={!newProfileName.trim()}
+              onPress={() => void handleAddProfile()}
+            >
+              <Ionicons name="person-add-outline" size={16} color={accent.accentBright} />
+              <Text style={{ color: accent.accentBright, fontWeight: "800" }}>{t.profiles.add}</Text>
+            </Pressable>
+          </View>
+        </Section>
+
         <Section title={t.settings.prefsTitle}>
           <View style={styles.cardItemRow}>
             <View style={styles.rowText}>
@@ -332,6 +398,23 @@ export const SettingsScreen: React.FC = () => {
         cancelText={t.common.cancel}
         icon="folder-open"
         variant="success"
+        palette={palette}
+        accent={accent.accent}
+      />
+
+      <ConfirmDialog
+        visible={!!profileToDelete}
+        onClose={() => setProfileToDelete(null)}
+        onConfirm={async () => {
+          if (profileToDelete) await removeProfile(profileToDelete.id);
+          setProfileToDelete(null);
+        }}
+        title={t.profiles.deleteTitle}
+        message={t.profiles.deleteMsg.replace("{name}", profileToDelete?.name ?? "")}
+        confirmText={t.common.delete}
+        cancelText={t.common.cancel}
+        icon="trash"
+        variant="danger"
         palette={palette}
         accent={accent.accent}
       />

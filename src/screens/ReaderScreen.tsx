@@ -7,6 +7,7 @@ import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useVk } from "../context/VkContext";
+import { useProfiles, titleProgressKey, titleFinishedKey, uriProgressKey, parseProgress } from "../context/ProfileContext";
 import { spacing, radius } from "../theme";
 import { getT } from "../i18n";
 import { pdfCacheService } from "../services/PdfCacheService";
@@ -102,6 +103,9 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ uri, title, onClose 
     // status bar and the gesture bar themselves.
     const insets = useSafeAreaInsets();
     const t = getT(language);
+    // Chaque profil reprend l'album là où lui l'a laissé.
+    const { activeProfile } = useProfiles();
+    const profileId = activeProfile.id;
 
     const [viewMode, setViewMode] = useState<ViewMode>("horizontal");
     const [panelMode, setPanelMode] = useState(false);
@@ -174,12 +178,15 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ uri, title, onClose 
                 let mode: ViewMode = "horizontal";
                 let panels = false;
                 try {
-                    const [savedPage, savedMode, savedPanels] = await Promise.all([
-                        AsyncStorage.getItem(`progress_${uri}`),
+                    const [savedPage, savedByTitle, savedMode, savedPanels] = await Promise.all([
+                        AsyncStorage.getItem(uriProgressKey(profileId, uri)),
+                        AsyncStorage.getItem(titleProgressKey(profileId, title)),
                         AsyncStorage.getItem(VIEW_MODE_KEY),
                         AsyncStorage.getItem(PANEL_MODE_KEY),
                     ]);
-                    const pageNum = savedPage ? parseInt(savedPage, 10) : NaN;
+                    // Par fichier d'abord, sinon par nom d'album : la position suit l'album
+                    // qu'il soit ouvert depuis la Bibliothèque ou les Téléchargements.
+                    const pageNum = (parseProgress(savedPage) ?? parseProgress(savedByTitle))?.page ?? NaN;
                     if (!isNaN(pageNum) && pageNum > 0) targetPage = pageNum;
                     if (isViewMode(savedMode)) mode = savedMode;
                     panels = savedPanels === "1";
@@ -234,7 +241,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ uri, title, onClose 
         };
 
         init();
-    }, [uri]);
+    }, [uri, profileId]);
 
     const loadPageInternal = useCallback(async (pageNum: number, totalPagesCount: number, screenWidth: number) => {
         if (pageNum < 0 || pageNum >= totalPagesCount) return;
@@ -280,16 +287,25 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ uri, title, onClose 
 
     const saveProgress = useCallback(async (page: number) => {
         try {
-            await AsyncStorage.setItem(`progress_${uri}`, page.toString());
+            // "page/total" : la Bibliothèque affiche où en est le profil.
+            const value = `${page}/${totalPagesRef.current}`;
+            await AsyncStorage.multiSet([
+                [uriProgressKey(profileId, uri), value],
+                [titleProgressKey(profileId, title), value],
+            ]);
         } catch (e) {
             console.warn("ReaderScreen: Failed to save progress", e);
         }
-    }, [uri]);
+    }, [uri, title, profileId]);
 
     const handlePageChange = useCallback((pageIndex: number) => {
         if (pageIndex === currentPage) return;
 
         setCurrentPage(pageIndex);
+        // Arrivé à la dernière page : l'album est coché « lu » (même si la coche avait été enlevée).
+        if (totalPagesRef.current > 0 && pageIndex === totalPagesRef.current - 1) {
+            AsyncStorage.setItem(titleFinishedKey(profileId, title), "1").catch(() => { });
+        }
 
         // Debounce external expensive ops so fast-scrolling doesn't queue 30 operations
         if (scrollTimeout.current) clearTimeout(scrollTimeout.current);
@@ -301,7 +317,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ uri, title, onClose 
                 if (!panelMode) pdfCacheService.prefetchAround(pageIndex, width);
             }
         }, 150); // 150ms debounce
-    }, [currentPage, saveProgress, width, panelMode]);
+    }, [currentPage, saveProgress, width, panelMode, profileId, title]);
 
     // onViewableItemsChanged must keep one identity for FlashList: it calls the
     // latest handlePageChange through this ref.

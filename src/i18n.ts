@@ -67,6 +67,21 @@ export type Translations = {
     statsFiles: string;
     statsTotal: string;
   };
+  profiles: {
+    mainName: string;
+    title: string;
+    hint: string;
+    addPlaceholder: string;
+    add: string;
+    active: string;
+    switchTo: string;
+    deleteTitle: string;
+    deleteMsg: string;
+    pageProgress: string;
+    finished: string;
+    markFinished: string;
+    unmarkFinished: string;
+  };
   settings: {
     connectionTitle: string;
     connectionSubtitle: string;
@@ -338,6 +353,21 @@ const translations: Record<Language, Translations> = {
       a11yResume: "Reprendre le téléchargement",
       a11yCancel: "Annuler le téléchargement",
     },
+    profiles: {
+      mainName: "Principal",
+      title: "Profils",
+      hint: "Chaque profil a sa propre progression de lecture. La bibliothèque, le compte VK, les paramètres et l'actualisation sont communs.",
+      addPlaceholder: "Nom du nouveau profil",
+      add: "Ajouter",
+      active: "Actif",
+      switchTo: "Passer sur {name}",
+      deleteTitle: "Supprimer le profil",
+      deleteMsg: "Supprimer {name} ? Sa progression de lecture sera effacée. Les fichiers téléchargés restent.",
+      pageProgress: "Page {page}/{total}",
+      finished: "Terminé",
+      markFinished: "Marquer comme lu",
+      unmarkFinished: "Enlever la coche « lu »",
+    },
     settings: {
       connectionTitle: "Compte VK",
       connectionSubtitle: "Connexion via VK ID",
@@ -552,6 +582,21 @@ const translations: Record<Language, Translations> = {
       a11yResume: "Resume download",
       a11yCancel: "Cancel download",
     },
+    profiles: {
+      mainName: "Main",
+      title: "Profiles",
+      hint: "Each profile has its own reading progress. The library, VK account, settings and refresh are shared.",
+      addPlaceholder: "New profile name",
+      add: "Add",
+      active: "Active",
+      switchTo: "Switch to {name}",
+      deleteTitle: "Delete profile",
+      deleteMsg: "Delete {name}? Its reading progress will be erased. Downloaded files stay.",
+      pageProgress: "Page {page}/{total}",
+      finished: "Finished",
+      markFinished: "Mark as read",
+      unmarkFinished: "Remove the read check",
+    },
     settings: {
       connectionTitle: "VK Account",
       connectionSubtitle: "Sign in with VK ID",
@@ -763,6 +808,21 @@ const translations: Record<Language, Translations> = {
       a11yPause: "Поставить на паузу",
       a11yResume: "Продолжить загрузку",
       a11yCancel: "Отменить загрузку",
+    },
+    profiles: {
+      mainName: "Основной",
+      title: "Профили",
+      hint: "У каждого профиля свой прогресс чтения. Библиотека, аккаунт VK, настройки и обновление общие.",
+      addPlaceholder: "Имя нового профиля",
+      add: "Добавить",
+      active: "Активен",
+      switchTo: "Переключиться на {name}",
+      deleteTitle: "Удалить профиль",
+      deleteMsg: "Удалить {name}? Его прогресс чтения будет стерт. Скачанные файлы останутся.",
+      pageProgress: "Стр. {page}/{total}",
+      finished: "Прочитано",
+      markFinished: "Отметить как прочитанное",
+      unmarkFinished: "Снять отметку «прочитано»",
     },
     settings: {
       connectionTitle: "Аккаунт VK",
