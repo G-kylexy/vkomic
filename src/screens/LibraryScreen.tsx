@@ -1,20 +1,23 @@
 import React, { useCallback, useEffect, useMemo, useState, useRef } from "react";
-import { Pressable, FlatList, ScrollView, StyleSheet, Text, View, Alert, ListRenderItemInfo, Platform, Animated, Easing, BackHandler, useWindowDimensions } from "react-native";
+import { Pressable, FlatList, ScrollView, StyleSheet, Text, View, Alert, ListRenderItemInfo, Platform, Animated, Easing, BackHandler, useWindowDimensions, Image } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
 // Expo SDK 54+: pour garder `documentDirectory` + `readDirectoryAsync` on passe par l'API legacy.
 import * as FileSystem from "expo-file-system/legacy";
 import * as Sharing from "expo-sharing";
 import ReactNativeBlobUtil from "react-native-blob-util";
+import AsyncStorage from "@react-native-async-storage/async-storage";
 
 import { Section } from "../components/Section";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { useAppData } from "../context/AppDataContext";
 import { useVk } from "../context/VkContext";
+import { useProfiles, titleProgressKey, parseProgress } from "../context/ProfileContext";
 import { getT } from "../i18n";
 import { palette as defaultPalette, radius, spacing, tabAccents } from "../theme";
 import * as FolderService from "../services/FolderService";
 import { SafError, SafErrorType } from "../services/FolderService";
+import { nativeDownload } from "../services/NativeDownload";
 
 type LocalFile = {
   name: string;
@@ -43,6 +46,8 @@ type LibraryFileRowProps = {
   styles: any;
   accentColor: string;
   folderLabel: string;
+  progressLabel?: string;
+  canDelete: boolean;
   onPress: (file: LocalFile) => void;
   onDelete: (file: LocalFile) => void;
   onShare: (file: LocalFile) => void;
@@ -85,8 +90,36 @@ const SkeletonRow = React.memo<{ styles: any, palette: typeof defaultPalette }>(
   );
 });
 
-const LibraryFileRow = React.memo<LibraryFileRowProps>(({ file: f, palette: p, styles, accentColor, folderLabel, onPress, onDelete, onShare }) => {
+// Jaquettes déjà trouvées pendant la session (le natif garde aussi un cache disque).
+const folderCoverCache = new Map<string, string>();
+const COVER_WIDTH = 260; // net jusqu'à 84 dp de large sur tablette
+
+/** Jaquette d'un dossier de BD : page 1 de son premier tome, sinon null. */
+const useFolderCover = (file: LocalFile): string | null => {
+  const enabled = file.isDirectory && Platform.OS === "android" && file.uri.startsWith("content://");
+  const [cover, setCover] = useState<string | null>(() => folderCoverCache.get(file.uri) ?? null);
+
+  useEffect(() => {
+    if (!enabled) return;
+    let alive = true;
+    // Pas de cache des échecs : un dossier vide aura sa jaquette après un téléchargement.
+    void nativeDownload.getFolderCover(file.uri, COVER_WIDTH).then((uri) => {
+      if (!uri) return;
+      folderCoverCache.set(file.uri, uri);
+      if (alive) setCover(uri);
+    });
+    return () => { alive = false; };
+  }, [enabled, file.uri, file.modified]);
+
+  return enabled ? cover : null;
+};
+
+const LibraryFileRow = React.memo<LibraryFileRowProps>(({
+  file: f, palette: p, styles, accentColor, folderLabel, progressLabel, canDelete,
+  onPress, onDelete, onShare,
+}) => {
   const isGrid = styles.fileContainer.width !== undefined;
+  const cover = useFolderCover(f);
 
   return (
     <View style={styles.fileContainer}>
@@ -98,13 +131,17 @@ const LibraryFileRow = React.memo<LibraryFileRowProps>(({ file: f, palette: p, s
           ]}
           onPress={() => void onPress(f)}
         >
-          <View style={[styles.fileIcon, f.isDirectory && { backgroundColor: `${p.primary}15`, borderColor: `${p.primary}30` }]}>
-            <Ionicons
-              name={f.isDirectory ? "folder" : (f.name.toLowerCase().endsWith(".pdf") ? "book-outline" : "document-text-outline")}
-              size={18}
-              color={f.isDirectory ? p.primary : (f.name.toLowerCase().endsWith(".pdf") ? p.primaryBright : p.muted)}
-            />
-          </View>
+          {cover ? (
+            <Image source={{ uri: cover }} style={styles.folderCover} resizeMode="cover" />
+          ) : (
+            <View style={[styles.fileIcon, f.isDirectory && { backgroundColor: `${p.primary}15`, borderColor: `${p.primary}30` }]}>
+              <Ionicons
+                name={f.isDirectory ? "folder" : (f.name.toLowerCase().endsWith(".pdf") ? "book-outline" : "document-text-outline")}
+                size={18}
+                color={f.isDirectory ? p.primary : (f.name.toLowerCase().endsWith(".pdf") ? p.primaryBright : p.muted)}
+              />
+            </View>
+          )}
           <View style={styles.fileText}>
             <Text style={styles.fileName}>
               {f.name}
@@ -112,6 +149,11 @@ const LibraryFileRow = React.memo<LibraryFileRowProps>(({ file: f, palette: p, s
             <Text style={styles.fileMeta} numberOfLines={1}>
               {f.isDirectory ? folderLabel : formatBytes(f.size)}
             </Text>
+            {progressLabel && (
+              <Text style={styles.fileProgress} numberOfLines={1}>
+                {progressLabel}
+              </Text>
+            )}
           </View>
         </Pressable>
         {!f.isDirectory && (
@@ -126,17 +168,19 @@ const LibraryFileRow = React.memo<LibraryFileRowProps>(({ file: f, palette: p, s
             >
               <Ionicons name="share-social-outline" size={20} color={p.primaryBright} />
             </Pressable>
-            <Pressable
-              style={({ pressed }) => [
-                styles.deleteBtn,
-                { marginLeft: 4, borderColor: `${accentColor}50`, backgroundColor: `${accentColor}15` },
-                pressed && { opacity: 0.7 }
-              ]}
-              hitSlop={8}
-              onPress={() => void onDelete(f)}
-            >
-              <Ionicons name="trash-outline" size={20} color={accentColor} />
-            </Pressable>
+            {canDelete && (
+              <Pressable
+                style={({ pressed }) => [
+                  styles.deleteBtn,
+                  { marginLeft: 4, borderColor: `${accentColor}50`, backgroundColor: `${accentColor}15` },
+                  pressed && { opacity: 0.7 }
+                ]}
+                hitSlop={8}
+                onPress={() => void onDelete(f)}
+              >
+                <Ionicons name="trash-outline" size={20} color={accentColor} />
+              </Pressable>
+            )}
           </View>
         )}
         {f.isDirectory && (
@@ -158,12 +202,18 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({ isActive = false }
   const accent = tabAccents.library;
   const styles = useMemo(() => stylesWithPalette(p, accent, screenWidth), [p, accent, screenWidth]);
 
-  const { getDownloadDirUri, deleteLocalFile, setReadingFile } = useAppData();
+  const { getDownloadDirUri, deleteLocalFile, setReadingFile, readingFile } = useAppData();
+  const {
+    profiles, activeProfile, isMainProfile, switchProfile,
+  } = useProfiles();
+  const [progressByName, setProgressByName] = useState<Record<string, string>>({});
 
   const [files, setFiles] = useState<LocalFile[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [currentPath, setCurrentPath] = useState<string[]>([]); // Pile de dossiers relatifs
+  // Pile de sous-dossiers ouverts. En SAF, l'URI d'un sous-dossier ne se déduit pas
+  // en ajoutant son nom à celle du parent : on garde celle renvoyée par le listing.
+  const [currentPath, setCurrentPath] = useState<{ name: string; uri: string }[]>([]);
   const [deleteDialog, setDeleteDialog] = useState<{ visible: boolean; file: LocalFile | null }>({
     visible: false,
     file: null,
@@ -204,7 +254,9 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({ isActive = false }
 
   const dirUri = useMemo(() => {
     if (!rootUri) return null;
-    return currentPath.length > 0 ? `${rootUri}${currentPath.join("/")}/` : rootUri;
+    if (currentPath.length === 0) return rootUri;
+    if (rootUri.startsWith("content://")) return currentPath[currentPath.length - 1].uri;
+    return `${rootUri}${currentPath.map(entry => entry.name).join("/")}/`;
   }, [rootUri, currentPath]);
 
   // Reset navigation path and clear files when root directory changes (e.g. from Settings)
@@ -213,6 +265,11 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({ isActive = false }
     setFiles([]); // Clear list purely on root change
     // The change in dirUri (via rootUri) will trigger the refresh effect below
   }, [rootUri]);
+
+  // Changer de profil ramène à la racine de la bibliothèque.
+  useEffect(() => {
+    setCurrentPath([]);
+  }, [activeProfile.id]);
 
   // Check if using SAF content:// URI
   const isSafUri = dirUri?.startsWith("content://") ?? false;
@@ -433,7 +490,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({ isActive = false }
 
   const onFilePress = useCallback(async (file: LocalFile) => {
     if (file.isDirectory) {
-      setCurrentPath(prev => [...prev, file.name]);
+      setCurrentPath(prev => [...prev, { name: file.name, uri: file.uri }]);
       return;
     }
 
@@ -446,19 +503,12 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({ isActive = false }
       fileUri = `file://${file.uri}`;
     }
 
-    // For PDFs, use system viewer for SAF URIs, internal reader for local files
+    // PDFs open in the app's reader, SAF content:// URIs included (the native page
+    // extractor reads them, as the Downloads tab already does): that is where each
+    // profile's reading position is kept.
     if (ext === 'pdf') {
       try {
-        if (file.uri.startsWith("content://")) {
-          // SAF URIs: use system PDF viewer directly (no cache copy needed)
-          const opened = await FolderService.openFile(file.uri);
-          if (!opened) {
-            Alert.alert(t.common.error, t.common.noPdfApp);
-          }
-        } else {
-          // Local files: use internal reader
-          setReadingFile({ uri: fileUri, title: file.name });
-        }
+        setReadingFile({ uri: fileUri, title: file.name.replace(/\.pdf$/i, "") });
       } catch (error) {
         if (error instanceof SafError && error.type === SafErrorType.NO_APP_AVAILABLE) {
           Alert.alert(t.common.error, t.common.noPdfApp);
@@ -581,11 +631,39 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({ isActive = false }
     }
   }, [refresh, dirUri, isActive]);
 
-  const totalSize = useMemo(() => {
-    const bytes = files.reduce((acc, f) => acc + (f.size || 0), 0);
-    return formatBytes(bytes);
-  }, [files]);
+  // La bibliothèque est commune à tous les profils.
+  const visibleFiles = files;
 
+  // Où en est le profil actif dans chaque PDF affiché ; relu en sortant de la liseuse.
+  useEffect(() => {
+    if (!isActive || readingFile) return;
+    const pdfs = visibleFiles.filter((f) => !f.isDirectory && f.name.toLowerCase().endsWith(".pdf"));
+    if (pdfs.length === 0) { setProgressByName({}); return; }
+    let cancelled = false;
+    AsyncStorage.multiGet(pdfs.map((f) => titleProgressKey(activeProfile.id, f.name)))
+      .then((pairs) => {
+        if (cancelled) return;
+        const next: Record<string, string> = {};
+        pairs.forEach(([, raw], i) => {
+          const progress = parseProgress(raw);
+          if (!progress) return;
+          const { page, total } = progress;
+          next[pdfs[i].name] = total && page >= total - 1
+            ? t.profiles.finished
+            : t.profiles.pageProgress.replace("{page}", String(page + 1)).replace("{total}", total ? String(total) : "?");
+        });
+        setProgressByName(next);
+      })
+      .catch(() => { });
+    return () => { cancelled = true; };
+  }, [isActive, readingFile, visibleFiles, activeProfile.id, t]);
+
+  const totalSize = useMemo(() => {
+    const bytes = visibleFiles.reduce((acc, f) => acc + (f.size || 0), 0);
+    return formatBytes(bytes);
+  }, [visibleFiles]);
+
+  // Les fichiers sont communs à tous les profils : seul le principal les supprime.
   const renderItem = useCallback(({ item: f }: ListRenderItemInfo<LocalFile>) => (
     <LibraryFileRow
       file={f}
@@ -593,11 +671,13 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({ isActive = false }
       styles={styles}
       accentColor={accent.accent}
       folderLabel={t.common.folder}
+      progressLabel={progressByName[f.name]}
+      canDelete={isMainProfile}
       onPress={onFilePress}
       onDelete={onDeletePress}
       onShare={onSharePress}
     />
-  ), [p, styles, accent, onFilePress, onDeletePress, onSharePress, t]);
+  ), [p, styles, accent, onFilePress, onDeletePress, onSharePress, progressByName, isMainProfile, t]);
 
   return (
     <View style={styles.container}>
@@ -610,7 +690,9 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({ isActive = false }
         <View style={styles.headerTop}>
           <View>
             <Text style={styles.headerTitle}>{t.nav.library || "Bibliothèque"}</Text>
-            <Text style={styles.headerSubtitle}>{folderDisplayName}</Text>
+            <Text style={styles.headerSubtitle}>
+              {profiles.length > 1 ? `${activeProfile.name} · ${folderDisplayName}` : folderDisplayName}
+            </Text>
           </View>
           <View style={styles.headerIcon}>
             <Ionicons name="library" size={22} color={accent.accentBright} />
@@ -619,7 +701,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({ isActive = false }
 
         <View style={styles.statsRow}>
           <View style={styles.statItem}>
-            <Text style={styles.statValue}>{files.length}</Text>
+            <Text style={styles.statValue}>{visibleFiles.length}</Text>
             <Text style={styles.statLabel}>{t.library.statsFiles}</Text>
           </View>
           <View style={styles.statDivider} />
@@ -668,6 +750,25 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({ isActive = false }
         contentContainerStyle={styles.content}
         showsVerticalScrollIndicator={false}
       >
+        {profiles.length > 1 && (
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
+            {profiles.map((profile) => {
+              const active = profile.id === activeProfile.id;
+              return (
+                <Pressable
+                  key={profile.id}
+                  style={[styles.chip, active && styles.chipActive]}
+                  accessibilityLabel={t.profiles.switchTo.replace("{name}", profile.name)}
+                  onPress={() => void switchProfile(profile.id)}
+                >
+                  <Ionicons name={active ? "person" : "person-outline"} size={14} color={active ? "#fff" : p.muted} />
+                  <Text style={[styles.chipText, active && { color: "#fff" }]}>{profile.name}</Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+        )}
+
         {currentPath.length > 0 && (
           <View style={styles.breadcrumbContainer}>
             <ScrollView
@@ -682,7 +783,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({ isActive = false }
               <Pressable style={styles.breadcrumbItem} onPress={() => setCurrentPath([])}>
                 <Ionicons name="home-outline" size={16} color={p.muted} />
               </Pressable>
-              {currentPath.map((name, idx) => (
+              {currentPath.map(({ name }, idx) => (
                 <React.Fragment key={`${name}-${idx}`}>
                   <Ionicons name="chevron-forward" size={14} color={p.subtle} style={{ marginHorizontal: 2 }} />
                   <Pressable
@@ -714,7 +815,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({ isActive = false }
         )}
 
         <Section title={t.library.folderTitle} style={{ paddingHorizontal: 4 }}>
-          {files.length === 0 ? (
+          {visibleFiles.length === 0 ? (
             isLoading ? null : (
               <View style={styles.empty}>
                 <View style={[styles.emptyIcon, { width: 80, height: 80, borderRadius: 40, backgroundColor: `${accent.accent}10`, borderWidth: 0 }]}>
@@ -724,7 +825,9 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({ isActive = false }
                     color={accent.accent}
                   />
                 </View>
-                <Text style={[styles.emptyText, { fontSize: 16, color: p.text, marginTop: 16 }]}>{t.library.empty || "Aucun fichier trouvé"}</Text>
+                <Text style={[styles.emptyText, { fontSize: 16, color: p.text, marginTop: 16 }]}>
+                  {t.library.empty || "Aucun fichier trouvé"}
+                </Text>
                 <Text style={[styles.subtitle, { textAlign: 'center', maxWidth: '80%', marginTop: 8 }]}>
                   {t.library.emptySubtitle}
                 </Text>
@@ -732,7 +835,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({ isActive = false }
             )
           ) : (
             <FlatList
-              data={files}
+              data={visibleFiles}
               keyExtractor={(f) => f.uri}
               renderItem={renderItem}
               scrollEnabled={false}
@@ -922,6 +1025,14 @@ const stylesWithPalette = (p: typeof defaultPalette, a: AccentType, screenWidth:
       gap: 6,
       flexShrink: 0, // Ne jamais rétrécir les boutons
     },
+    folderCover: {
+      width: isTablet ? 84 : 64,
+      height: isTablet ? 118 : 90,
+      borderRadius: radius.sm,
+      borderWidth: 1,
+      borderColor: `${p.border}50`,
+      backgroundColor: `${p.text}08`,
+    },
     fileIcon: {
       width: 40,
       height: 40,
@@ -947,6 +1058,36 @@ const stylesWithPalette = (p: typeof defaultPalette, a: AccentType, screenWidth:
       color: p.muted,
       fontSize: 11,
       fontWeight: "700",
+    },
+    fileProgress: {
+      color: a.accentBright,
+      fontSize: 11,
+      fontWeight: "800",
+    },
+    chipRow: {
+      flexDirection: "row",
+      gap: spacing.sm,
+      paddingHorizontal: 4,
+    },
+    chip: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 6,
+      paddingHorizontal: 12,
+      paddingVertical: 8,
+      borderRadius: 999,
+      borderWidth: 1,
+      borderColor: `${p.border}80`,
+      backgroundColor: p.surface,
+    },
+    chipActive: {
+      backgroundColor: a.accent,
+      borderColor: a.accent,
+    },
+    chipText: {
+      color: p.muted,
+      fontSize: 13,
+      fontWeight: "800",
     },
 
     deleteBtn: {
