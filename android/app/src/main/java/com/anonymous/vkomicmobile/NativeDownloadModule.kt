@@ -1,5 +1,10 @@
 package com.anonymous.vkomicmobile
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.graphics.Matrix
+import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.Environment
 import android.provider.DocumentsContract
@@ -18,6 +23,7 @@ import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
+import java.util.zip.ZipInputStream
 
 class NativeDownloadModule(private val reactContext: ReactApplicationContext) : ReactContextBaseJavaModule(reactContext) {
 
@@ -143,6 +149,312 @@ class NativeDownloadModule(private val reactContext: ReactApplicationContext) : 
     private val executor = Executors.newFixedThreadPool(3)
     private val activeDownloads = ConcurrentHashMap<String, DownloadTask>()
 
+    /**
+     * Document URI of the folder a SAF URI points to. The download folder picked
+     * in Settings is a tree root, but a sub-folder ("tree/<root>/document/<root>/truc")
+     * must keep its own document ID: getTreeDocumentId would always give the root.
+     */
+    private fun folderDocumentUri(folderUri: String): Uri {
+        val uri = Uri.parse(folderUri)
+        val docId = if (DocumentsContract.isDocumentUri(reactApplicationContext, uri)) {
+            DocumentsContract.getDocumentId(uri)
+        } else {
+            DocumentsContract.getTreeDocumentId(uri)
+        }
+        return DocumentsContract.buildDocumentUriUsingTree(uri, docId)
+    }
+
+    /** Finds the child folder [name] in [parent], or creates it. */
+    @Synchronized
+    private fun findOrCreateSubfolder(parent: Uri, name: String): Uri {
+        val resolver = reactApplicationContext.contentResolver
+        val parentId = DocumentsContract.getDocumentId(parent)
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(parent, parentId)
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE
+        )
+        resolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+            while (cursor.moveToNext()) {
+                val childName = cursor.getString(1) ?: continue
+                if (cursor.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR &&
+                    childName.equals(name, ignoreCase = true)
+                ) {
+                    return DocumentsContract.buildDocumentUriUsingTree(parent, cursor.getString(0))
+                }
+            }
+        }
+        return DocumentsContract.createDocument(
+            resolver, parent, DocumentsContract.Document.MIME_TYPE_DIR, name
+        ) ?: throw IOException("Failed to create SAF folder: $name")
+    }
+
+    /**
+     * Returns the document URI of the sub-folder [name] inside [folderUri],
+     * creating it when missing (one folder per comic: "truc/truc 01.pdf").
+     */
+    @ReactMethod
+    fun ensureSafSubfolder(folderUri: String, name: String, promise: Promise) {
+        executor.submit {
+            try {
+                promise.resolve(findOrCreateSubfolder(folderDocumentUri(folderUri), name).toString())
+            } catch (e: SecurityException) {
+                promise.reject("PERMISSION_DENIED", e.message)
+            } catch (e: Exception) {
+                promise.reject("SAF_FOLDER_ERROR", e.message)
+            }
+        }
+    }
+
+    // Covers are rendered one at a time, away from the download threads.
+    private val coverExecutor = Executors.newSingleThreadExecutor()
+    private val coverImageExtensions = setOf("jpg", "jpeg", "png", "webp")
+    private val MAX_COVER_ENTRY_BYTES = 30 * 1024 * 1024
+    private val MAX_COVER_RATIO = 3
+    private val FAILED_COVER_TTL_MS = 24L * 60 * 60 * 1000
+
+    /** Sort key so "T2" comes before "T10". */
+    private fun naturalKey(name: String): String =
+        Regex("\\d+").replace(name.lowercase()) { it.value.padStart(8, '0') }
+
+    private fun saveCover(bitmap: Bitmap, target: File): String {
+        val partial = File(target.path + ".part")
+        FileOutputStream(partial).use { bitmap.compress(Bitmap.CompressFormat.JPEG, 82, it) }
+        bitmap.recycle()
+        partial.renameTo(target)
+        return "file://${target.absolutePath}"
+    }
+
+    private fun renderPdfCover(uri: Uri, width: Int): Bitmap? {
+        val pfd = reactApplicationContext.contentResolver.openFileDescriptor(uri, "r") ?: return null
+        val renderer = PdfRenderer(pfd) // takes ownership of pfd
+        try {
+            if (renderer.pageCount == 0) return null
+            val page = renderer.openPage(0)
+            try {
+                if (page.width <= 0 || page.height <= 0) return null
+                val scale = width.toFloat() / page.width
+                val height = (page.height * scale).toInt().coerceIn(1, width * MAX_COVER_RATIO)
+                val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                bitmap.eraseColor(Color.WHITE)
+                val matrix = Matrix().apply { setScale(scale, scale) }
+                page.render(bitmap, null, matrix, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                return bitmap
+            } finally {
+                page.close()
+            }
+        } finally {
+            renderer.close()
+        }
+    }
+
+    private fun readBoundedEntry(zip: ZipInputStream, declaredSize: Long): ByteArray? {
+        if (declaredSize in 0..MAX_COVER_ENTRY_BYTES.toLong()) {
+            val data = ByteArray(declaredSize.toInt())
+            var off = 0
+            while (off < data.size) {
+                val n = zip.read(data, off, data.size - off)
+                if (n < 0) return null
+                off += n
+            }
+            return if (zip.read() < 0) data else null
+        }
+        val out = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(64 * 1024)
+        while (true) {
+            val n = zip.read(buffer)
+            if (n < 0) break
+            if (out.size() + n > MAX_COVER_ENTRY_BYTES) return null
+            out.write(buffer, 0, n)
+        }
+        return out.toByteArray()
+    }
+
+    /** First image of a CBZ archive, by natural name order (page 1 is the cover). */
+    private fun renderCbzCover(uri: Uri, width: Int): Bitmap? {
+        var bestKey: String? = null
+        var bytes: ByteArray? = null
+        reactApplicationContext.contentResolver.openInputStream(uri)?.use { raw ->
+            ZipInputStream(raw.buffered()).use { zip ->
+                generateSequence { zip.nextEntry }.forEach { entry ->
+                    val ext = entry.name.substringAfterLast('.', "").lowercase()
+                    if (entry.isDirectory || ext !in coverImageExtensions ||
+                        entry.name.substringAfterLast('/').startsWith(".")
+                    ) return@forEach
+                    if (entry.size == 0L || entry.size > MAX_COVER_ENTRY_BYTES) return@forEach
+                    val key = naturalKey(entry.name)
+                    if (bestKey != null && key >= bestKey!!) return@forEach
+                    val data = readBoundedEntry(zip, entry.size) ?: return@forEach
+                    if (data.isEmpty()) return@forEach
+                    bestKey = key
+                    bytes = data
+                }
+            }
+        }
+        val data = bytes ?: return null
+
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(data, 0, data.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        val maxHeight = width * MAX_COVER_RATIO
+        var sample = 1
+        while (bounds.outWidth / (sample * 2) >= width || bounds.outHeight / (sample * 2) >= maxHeight) {
+            sample *= 2
+        }
+        var decoded = BitmapFactory.decodeByteArray(
+            data, 0, data.size, BitmapFactory.Options().apply { inSampleSize = sample }
+        ) ?: return null
+        if (decoded.height > decoded.width * MAX_COVER_RATIO) {
+            val top = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.width * MAX_COVER_RATIO)
+            if (top != decoded) decoded.recycle()
+            decoded = top
+        }
+        if (decoded.width <= width) return decoded
+        val scaled = Bitmap.createScaledBitmap(
+            decoded, width, (width.toDouble() * decoded.height / decoded.width).toInt().coerceAtLeast(1), true
+        )
+        if (scaled != decoded) decoded.recycle()
+        return scaled
+    }
+
+    /** Page 1 of a CBR, through the reader's archive source. */
+    private fun renderCbrCover(uri: Uri, width: Int): Bitmap? {
+        val pfd = reactApplicationContext.contentResolver.openFileDescriptor(uri, "r") ?: return null
+        val source = try {
+            openArchiveFromDescriptor(pfd, File("unused"), unpackSolid = false)
+        } catch (e: Exception) {
+            runCatching { pfd.close() }
+            throw e
+        }
+        source.use {
+            val (pageW, pageH) = it.pageSize(0)
+            val scale = width.toFloat() / pageW
+            val height = (pageH * scale).toInt().coerceIn(1, width * MAX_COVER_RATIO)
+            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            bitmap.eraseColor(Color.WHITE)
+            it.render(0, bitmap, Matrix().apply { setScale(scale, scale) })
+            return bitmap
+        }
+    }
+
+    private fun isAlbumName(name: String) =
+        name.substringAfterLast('.', "").lowercase() in setOf("pdf", "cbz", "cbr")
+
+    /**
+     * Page 1 of an album, cached as a JPEG under [key] (which must change with
+     * the file). Null when it cannot be read; a failure is not retried for a day.
+     */
+    private fun cachedAlbumCover(albumUri: Uri, name: String, key: String, width: Int): String? {
+        val dir = File(reactApplicationContext.cacheDir, "folder_covers").apply { mkdirs() }
+        val target = File(dir, "${key}_w$width.jpg")
+        if (target.length() > 0) return "file://${target.absolutePath}"
+        // ".v3": failures recorded before archives were read from their content
+        // and straight from their descriptor (a RAR named .cbz) are retried.
+        val failed = File(target.path + ".failed.v3")
+        if (failed.exists() && System.currentTimeMillis() - failed.lastModified() < FAILED_COVER_TTL_MS) {
+            return null
+        }
+
+        runCatching {
+            failed.delete()
+            failed.createNewFile()
+        }
+        val bitmap = try {
+            // The format comes from the first bytes, as in the reader: archives are
+            // often renamed (a RAR saved as .cbz, a zip as .cbr).
+            val header = ByteArray(8)
+            val read = reactApplicationContext.contentResolver.openInputStream(albumUri)
+                ?.use { it.read(header) } ?: 0
+            when {
+                isZipHeader(header, read) -> renderCbzCover(albumUri, width)
+                isRarHeader(header, read) -> renderCbrCover(albumUri, width)
+                else -> renderPdfCover(albumUri, width)
+            }
+        } catch (e: Throwable) {
+            android.util.Log.w("NativeDownload", "No cover for $name", e)
+            null
+        } ?: return null
+        val saved = saveCover(bitmap, target)
+        failed.delete()
+        return saved
+    }
+
+    /**
+     * Cover of one album file (PDF, CBZ or CBR): its page 1. [fileUri] is a SAF
+     * document or a file path, [name] its file name; size and modification date
+     * key the cache.
+     */
+    @ReactMethod
+    fun getFileCover(fileUri: String, name: String, size: Double, modified: Double, width: Int, promise: Promise) {
+        coverExecutor.submit {
+            try {
+                val uri = if (fileUri.startsWith("content://") || fileUri.startsWith("file://")) {
+                    Uri.parse(fileUri)
+                } else {
+                    Uri.fromFile(File(fileUri))
+                }
+                if (!isAlbumName(name)) {
+                    promise.resolve(null)
+                    return@submit
+                }
+                val key = "file_${fileUri.hashCode()}_${size.toLong()}_${modified.toLong()}"
+                promise.resolve(cachedAlbumCover(uri, name, key, width))
+            } catch (e: Throwable) {
+                promise.resolve(null)
+            }
+        }
+    }
+
+    /**
+     * Cover of a comic folder: page 1 of its first PDF, CBZ or CBR, sorted by
+     * name. Resolves a cached JPEG's file:// URI, or null when the folder holds
+     * no readable album.
+     */
+    @ReactMethod
+    fun getFolderCover(folderUri: String, width: Int, promise: Promise) {
+        coverExecutor.submit {
+            try {
+                val folder = folderDocumentUri(folderUri)
+                val resolver = reactApplicationContext.contentResolver
+                val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
+                    folder, DocumentsContract.getDocumentId(folder)
+                )
+                data class Album(val id: String, val name: String, val size: Long, val modified: Long)
+                val albums = mutableListOf<Album>()
+                resolver.query(
+                    childrenUri,
+                    arrayOf(
+                        DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                        DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                        DocumentsContract.Document.COLUMN_SIZE,
+                        DocumentsContract.Document.COLUMN_LAST_MODIFIED
+                    ),
+                    null, null, null
+                )?.use { c ->
+                    while (c.moveToNext()) {
+                        val name = c.getString(1) ?: continue
+                        if (isAlbumName(name)) {
+                            albums.add(Album(c.getString(0), name, c.getLong(2), c.getLong(3)))
+                        }
+                    }
+                }
+                val album = albums.minByOrNull { naturalKey(it.name) }
+                if (album == null) {
+                    promise.resolve(null)
+                    return@submit
+                }
+
+                val albumUri = DocumentsContract.buildDocumentUriUsingTree(folder, album.id)
+                val key = "${album.id.hashCode()}_${album.size}_${album.modified}"
+                promise.resolve(cachedAlbumCover(albumUri, album.name, key, width))
+            } catch (e: Throwable) {
+                // A damaged or half-downloaded album just keeps the folder icon.
+                promise.resolve(null)
+            }
+        }
+    }
+
     override fun getName(): String = "NativeDownloadModule"
 
     private fun sendEvent(eventName: String, params: WritableMap) {
@@ -262,11 +574,9 @@ class NativeDownloadModule(private val reactContext: ReactApplicationContext) : 
         executor.submit {
             try {
                 val context = reactApplicationContext.applicationContext
-                val treeUri = Uri.parse(folderUri)
-                
-                // Extraire le document ID de l'arbre
-                val docId = DocumentsContract.getTreeDocumentId(treeUri)
-                
+                val treeUri = folderDocumentUri(folderUri)
+                val docId = DocumentsContract.getDocumentId(treeUri)
+
                 // Construire l'URI des enfants
                 val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId)
 
@@ -337,11 +647,7 @@ class NativeDownloadModule(private val reactContext: ReactApplicationContext) : 
 
                 val context = reactApplicationContext.applicationContext
                 val resolver = context.contentResolver
-                val treeUri = Uri.parse(folderUri)
-                
-                // 1. Convert Tree URI to Document ID if needed
-                val docId = DocumentsContract.getTreeDocumentId(treeUri)
-                val dirUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                val dirUri = folderDocumentUri(folderUri)
 
                 // 2. Create the file
                 // Note: Generic "createDocument" might duplicate filenames (file(1).pdf).
@@ -646,9 +952,7 @@ class NativeDownloadModule(private val reactContext: ReactApplicationContext) : 
                 var startByte: Long = 0
                 
                 if (createdUri == null) {
-                    val treeUri = Uri.parse(safFolderUri)
-                    val docId = DocumentsContract.getTreeDocumentId(treeUri)
-                    val dirUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                    val dirUri = folderDocumentUri(safFolderUri)
                     
                     val safeName = prepareSafFileName(fileName, mimeType)
                     createdUri = DocumentsContract.createDocument(resolver, dirUri, mimeType, safeName)
@@ -666,10 +970,8 @@ class NativeDownloadModule(private val reactContext: ReactApplicationContext) : 
                         }
                     } catch (e: Exception) {
                         // Si l'URI n'existe plus ou erreur, repartir de zéro
-                        val treeUri = Uri.parse(safFolderUri)
-                        val docId = DocumentsContract.getTreeDocumentId(treeUri)
-                        val dirUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-                        createdUri = DocumentsContract.createDocument(resolver, dirUri, mimeType, fileName)
+                        val dirUri = folderDocumentUri(safFolderUri)
+                        createdUri = DocumentsContract.createDocument(resolver, dirUri, mimeType, prepareSafFileName(fileName, mimeType))
                             ?: throw IOException("Failed to recreate SAF document: $fileName")
                         startByte = 0
                     }
