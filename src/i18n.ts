@@ -114,6 +114,22 @@ export type Translations = {
     clearCache: string;
     resetDatabase: string;
     resetDatabaseDescription: string;
+    exportList: string;
+    exportListDescription: string;
+    exportListHeader: string;
+    exportListSummary: string;
+    exportListEmpty: string;
+    exportListError: string;
+    exportOnTablet: string;
+    exportListLoading: string;
+    exportOffCatalog: string;
+    checkLinks: string;
+    checkLinksDescription: string;
+    checkLinksProgress: string;
+    checkLinksLoading: string;
+    checkLinksStopped: string;
+    checkLinksEmpty: string;
+    checkLinksResult: string;
     resetConfirmTitle: string;
     resetConfirmMsg: string;
     resetConfirmAction: string;
@@ -403,6 +419,22 @@ const translations: Record<Language, Translations> = {
       resetDatabase: "Réinitialiser l'application",
       resetDatabaseDescription:
         "Efface le catalogue en cache et les téléchargements locaux",
+      exportList: "Exporter la liste (.txt)",
+      exportListDescription: "Tout le catalogue VK, série par série : albums lus par le profil actif, présents sur la tablette, liens morts",
+      exportListHeader: "Bibliothèque de {profile} · {date}",
+      exportListSummary: "{count} albums au catalogue, {local} sur la tablette, {read} lus, {dead} liens morts",
+      exportListEmpty: "Aucun album dans la bibliothèque.",
+      exportListError: "Impossible d'exporter la liste.",
+      exportOnTablet: "sur la tablette",
+      exportListLoading: "Lecture des séries sur VK : {done}/{total}",
+      exportOffCatalog: "Sur la tablette, hors catalogue ({count})",
+      checkLinks: "Tester les liens des BD",
+      checkLinksDescription: "Lit toutes les séries sur VK puis teste chaque album, lentement pour ne pas être bloqué. Les liens testés il y a moins de 7 jours sont sautés ; les liens morts apparaissent dans l'export",
+      checkLinksProgress: "Liens : {done}/{total} testés · toucher pour arrêter",
+      checkLinksLoading: "Lecture des séries sur VK : {done}/{total} · toucher pour arrêter",
+      checkLinksStopped: "VK limite les requêtes : test arrêté par prudence. Relancez-le plus tard, il reprendra où il s'est arrêté.",
+      checkLinksEmpty: "Aucun album dans le catalogue : ouvrez ou synchronisez des séries d'abord.",
+      checkLinksResult: "{tested} liens testés ({skipped} déjà testés récemment). En tout : {deleted} supprimés, {unavailable} indisponibles, {errors} sans réponse.",
       resetConfirmTitle: "Tout réinitialiser ?",
       resetConfirmMsg:
         "Le catalogue en cache et les fichiers téléchargés dans l'application seront supprimés. Vous devrez relancer une synchronisation.",
@@ -630,6 +662,22 @@ const translations: Record<Language, Translations> = {
       resetDatabase: "Reset app data",
       resetDatabaseDescription:
         "Clears the cached catalog and local downloads",
+      exportList: "Export the list (.txt)",
+      exportListDescription: "The whole VK catalog, series by series: albums read by the active profile, on the tablet, dead links",
+      exportListHeader: "{profile}'s library · {date}",
+      exportListSummary: "{count} albums in the catalog, {local} on the tablet, {read} read, {dead} dead links",
+      exportListEmpty: "No albums in the library.",
+      exportListError: "Couldn't export the list.",
+      exportOnTablet: "on the tablet",
+      exportListLoading: "Reading series on VK: {done}/{total}",
+      exportOffCatalog: "On the tablet, not in the catalog ({count})",
+      checkLinks: "Check comic links",
+      checkLinksDescription: "Reads every series on VK, then checks each album, slowly so as not to get blocked. Links checked less than 7 days ago are skipped; dead links show up in the export",
+      checkLinksProgress: "Links: {done}/{total} checked · tap to stop",
+      checkLinksLoading: "Reading series on VK: {done}/{total} · tap to stop",
+      checkLinksStopped: "VK is limiting requests: check stopped to be safe. Run it again later, it will pick up where it stopped.",
+      checkLinksEmpty: "No albums in the catalog: open or sync some series first.",
+      checkLinksResult: "{tested} links checked ({skipped} already checked recently). In all: {deleted} deleted, {unavailable} unavailable, {errors} no answer.",
       resetConfirmTitle: "Reset app data?",
       resetConfirmMsg:
         "The cached catalog and files downloaded inside the app will be deleted. You'll need to sync again.",
@@ -857,6 +905,22 @@ const translations: Record<Language, Translations> = {
       resetDatabase: "Сбросить данные приложения",
       resetDatabaseDescription:
         "Удаляет кэш каталога и локальные загрузки",
+      exportList: "Экспорт списка (.txt)",
+      exportListDescription: "Весь каталог VK по сериям: что прочитано текущим профилем, что есть на планшете, нерабочие ссылки",
+      exportListHeader: "Библиотека: {profile} · {date}",
+      exportListSummary: "В каталоге альбомов: {count}, на планшете: {local}, прочитано: {read}, нерабочих ссылок: {dead}",
+      exportListEmpty: "В библиотеке нет альбомов.",
+      exportListError: "Не удалось экспортировать список.",
+      exportOnTablet: "на планшете",
+      exportListLoading: "Чтение серий в VK: {done}/{total}",
+      exportOffCatalog: "На планшете, вне каталога ({count})",
+      checkLinks: "Проверить ссылки",
+      checkLinksDescription: "Читает все серии в VK и проверяет каждый альбом — медленно, чтобы не получить блокировку. Ссылки, проверенные менее 7 дней назад, пропускаются; нерабочие попадут в экспорт",
+      checkLinksProgress: "Ссылки: проверено {done}/{total} · нажмите, чтобы остановить",
+      checkLinksLoading: "Чтение серий в VK: {done}/{total} · нажмите, чтобы остановить",
+      checkLinksStopped: "VK ограничивает запросы: проверка остановлена из осторожности. Запустите позже — она продолжится с того же места.",
+      checkLinksEmpty: "В каталоге нет альбомов: сначала откройте или синхронизируйте серии.",
+      checkLinksResult: "Проверено ссылок: {tested} (ещё {skipped} проверены недавно). Всего: удалено {deleted}, недоступно {unavailable}, без ответа {errors}.",
       resetConfirmTitle: "Сбросить все данные?",
       resetConfirmMsg:
         "Кэш каталога и скачанные в приложение файлы будут удалены. Потребуется новая синхронизация.",

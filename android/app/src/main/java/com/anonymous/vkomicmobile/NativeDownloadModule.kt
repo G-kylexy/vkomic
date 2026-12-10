@@ -209,6 +209,8 @@ class NativeDownloadModule(private val reactContext: ReactApplicationContext) : 
 
     // Covers are rendered one at a time, away from the download threads.
     private val coverExecutor = Executors.newSingleThreadExecutor()
+    // Own thread: the 3 download threads may all be busy, and the export must not wait for them.
+    private val treeExecutor = Executors.newSingleThreadExecutor()
     private val coverImageExtensions = setOf("jpg", "jpeg", "png", "webp")
     private val MAX_COVER_ENTRY_BYTES = 30 * 1024 * 1024
     private val MAX_COVER_RATIO = 3
@@ -571,6 +573,52 @@ class NativeDownloadModule(private val reactContext: ReactApplicationContext) : 
             } catch (e: Exception) {
                 // Fallback ou erreur
                 promise.reject("SAF_LIST_ERROR", e.message)
+            }
+        }
+    }
+
+    /**
+     * Every file under a SAF folder, sub-folders included, in one call: one
+     * children query per folder, no bridge round trip per folder.
+     * Resolves [{ path: "Genre/Series/Album.cbz", name: "Album.cbz" }].
+     */
+    @ReactMethod
+    fun listSafTree(folderUri: String, promise: Promise) {
+        treeExecutor.submit {
+            try {
+                val resolver = reactApplicationContext.applicationContext.contentResolver
+                val treeUri = folderDocumentUri(folderUri)
+                val projection = arrayOf(
+                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                    DocumentsContract.Document.COLUMN_MIME_TYPE
+                )
+                val result = Arguments.createArray()
+                val pending = ArrayDeque<Pair<String, String>>()
+                pending.add(DocumentsContract.getDocumentId(treeUri) to "")
+                while (pending.isNotEmpty()) {
+                    val (docId, prefix) = pending.removeFirst()
+                    val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId)
+                    resolver.query(childrenUri, projection, null, null, null)?.use {
+                        val idCol = it.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                        val nameCol = it.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                        val mimeCol = it.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                        while (it.moveToNext()) {
+                            val name = it.getString(nameCol) ?: continue
+                            if (it.getString(mimeCol) == DocumentsContract.Document.MIME_TYPE_DIR) {
+                                pending.add(it.getString(idCol) to "$prefix$name/")
+                            } else {
+                                val map = Arguments.createMap()
+                                map.putString("path", "$prefix$name")
+                                map.putString("name", name)
+                                result.pushMap(map)
+                            }
+                        }
+                    }
+                }
+                promise.resolve(result)
+            } catch (e: Exception) {
+                promise.reject("SAF_TREE_ERROR", e.message)
             }
         }
     }

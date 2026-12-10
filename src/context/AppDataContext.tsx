@@ -34,6 +34,10 @@ type AppDataContextType = {
   refreshCurrent: () => Promise<void>;
   clearCache: () => Promise<void>;
   getDownloadDirUri: () => string | null;
+  loadMissingSeriesFiles: (
+    onProgress: (done: number, total: number) => void,
+    isCancelled: () => boolean,
+  ) => Promise<VkNode[] | null>;
   deleteLocalFile: (uri: string) => Promise<void>;
   globalSearchNodes: VkNode[];
   readingFile: { uri: string; title: string; isConverted?: boolean } | null;
@@ -1522,10 +1526,63 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({
     };
   }, []);
 
+  /**
+   * Lit sur VK les séries dont on ne connaît pas encore les fichiers (toutes
+   * catégories ; la synchro de démarrage ne descend jusqu'aux fichiers que pour
+   * une seule). 25 sujets par appel execute. Le catalogue est complété au fur et
+   * à mesure, puis renvoyé. Séries = 3e niveau de l'arbre (catégorie > genre > série).
+   */
+  const loadMissingSeriesFiles = async (
+    onProgress: (done: number, total: number) => void,
+    isCancelled: () => boolean,
+  ): Promise<VkNode[] | null> => {
+    const tree = syncedDataRef.current;
+    if (!tree || !token || isTokenInvalid) return tree;
+    const missing: VkNode[] = [];
+    const seen = new Set<string>();
+    const walk = (nodes: VkNode[], depth: number) => {
+      for (const n of nodes) {
+        if (n.type === "file") continue;
+        if (depth >= 2) {
+          const hasFiles = n.children?.some((c) => c.type === "file");
+          if (!n.isLoaded && !hasFiles && n.vkGroupId && n.vkTopicId && !seen.has(n.id)) {
+            seen.add(n.id);
+            missing.push(n);
+          }
+          continue;
+        }
+        if (n.children) walk(n.children, depth + 1);
+      }
+    };
+    walk(tree, 0);
+    const CHUNK = 125; // 5 appels execute de 25 sujets en parallèle
+    let latest = tree;
+    for (let i = 0; i < missing.length && !isCancelled(); i += CHUNK) {
+      onProgress(i, missing.length);
+      try {
+        const expanded = await expandNodesStructure(token, missing.slice(i, i + CHUNK));
+        const byId = new Map(expanded.filter((n) => n.isLoaded).map((n) => [n.id, n]));
+        const replace = (nodes: VkNode[]): VkNode[] => nodes.map((n) => {
+          const fresh = byId.get(n.id);
+          if (fresh) return mergeTrees([fresh], [n])[0];
+          return n.children ? { ...n, children: replace(n.children) } : n;
+        });
+        latest = replace(syncedDataRef.current || latest);
+        syncedDataRef.current = latest;
+        setSyncedData(latest);
+      } catch (e) {
+        console.warn("Chargement des séries pour le test des liens", e);
+      }
+    }
+    onProgress(missing.length, missing.length);
+    saveSyncedData();
+    return latest;
+  };
+
   const value = useMemo<AppDataContextType>(() => ({
     syncedData, navPath, isSyncing, isLoadingNode, error, searchQuery, setSearchQuery,
     hasFullSynced, currentNodes, currentFolder, syncRoot, syncAll, resetLibrary, openNode, goHome, goUp, refreshCurrent,
-    clearCache, getDownloadDirUri, deleteLocalFile, globalSearchNodes,
+    clearCache, getDownloadDirUri, loadMissingSeriesFiles, deleteLocalFile, globalSearchNodes,
     readingFile, setReadingFile,
   }), [
     syncedData, navPath, isSyncing, isLoadingNode, error, searchQuery,

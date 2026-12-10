@@ -302,6 +302,12 @@ class NativeDownloadService {
         }
     }
 
+    /** Tous les fichiers d'un dossier SAF, sous-dossiers compris, en un seul appel natif. */
+    async listSafTree(folderUri: string): Promise<Array<{ path: string; name: string }> | null> {
+        if (!this.isAvailable() || !NativeDownloadModule.listSafTree) return null;
+        return NativeDownloadModule.listSafTree(folderUri);
+    }
+
     /**
      * Cleanup all subscriptions
      */
