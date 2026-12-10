@@ -20,7 +20,8 @@ interface ZoomablePageProps {
     error: boolean;
     width: number;
     height: number;
-    onTap: () => void;
+    /** x : position du tap dans la page ; zoomed : la page est agrandie. */
+    onTap: (x: number, zoomed: boolean) => void;
     onRetry?: () => void;
     themeColor?: string;
     errorLabel?: string;
@@ -259,8 +260,8 @@ export const ZoomablePage: React.FC<ZoomablePageProps> = ({
 
     const singleTapGesture = Gesture.Tap()
         .requireExternalGestureToFail(doubleTapGesture)
-        .onEnd(() => {
-            runOnJS(onTap)();
+        .onEnd((e) => {
+            runOnJS(onTap)(e.x, scale.value > 1.01);
         });
 
     const pinchGesture = Gesture.Pinch()

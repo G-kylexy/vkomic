@@ -12,3 +12,6 @@
 -keep class com.facebook.react.turbomodule.** { *; }
 
 # Add any project specific keep options here:
+
+# 7-Zip-JBinding (.cbr archives): its native code calls these classes by name.
+-keep class net.sf.sevenzipjbinding.** { *; }
