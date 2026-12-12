@@ -186,6 +186,10 @@ android {
 dependencies {
     // The version of react-native is set by the React Native Gradle Plugin
     implementation("com.facebook.react:react-android")
+    // Reads .cbr (RAR4 and RAR5) comic archives.
+    // Written in Java: no native unpacker parses forum files inside the app.
+    implementation("com.github.junrar:junrar:8.1.2")
+    testImplementation("junit:junit:4.13.2")
 
     def isGifEnabled = (findProperty('expo.gif.enabled') ?: "") == "true";
     def isWebpEnabled = (findProperty('expo.webp.enabled') ?: "") == "true";

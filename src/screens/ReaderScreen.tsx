@@ -7,6 +7,8 @@ import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useVk } from "../context/VkContext";
+import { useProfiles, albumProgressKey, albumFinishedKey, uriProgressKey, parseProgress } from "../context/ProfileContext";
+import { albumKeyFromUri } from "../services/albumKey";
 import { spacing, radius } from "../theme";
 import { getT } from "../i18n";
 import { pdfCacheService } from "../services/PdfCacheService";
@@ -102,6 +104,10 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ uri, title, onClose 
     // status bar and the gesture bar themselves.
     const insets = useSafeAreaInsets();
     const t = getT(language);
+    // Chaque profil reprend l'album là où lui l'a laissé.
+    const { activeProfile } = useProfiles();
+    const profileId = activeProfile.id;
+    const album = albumKeyFromUri(uri);
 
     const [viewMode, setViewMode] = useState<ViewMode>("horizontal");
     const [panelMode, setPanelMode] = useState(false);
@@ -127,6 +133,8 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ uri, title, onClose 
     const toastOpacity = useSharedValue(0);
     const [toastText, setToastText] = useState("");
     const scrollTimeout = useRef<NodeJS.Timeout | null>(null);
+    const currentPageRef = useRef(0);
+    const restoringUntilRef = useRef(0);
 
     const modeLabel = (mode: ViewMode) =>
         mode === "manga" ? t.reader.modeManga : mode === "vertical" ? t.reader.modeContinuous : t.reader.modePaged;
@@ -174,12 +182,15 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ uri, title, onClose 
                 let mode: ViewMode = "horizontal";
                 let panels = false;
                 try {
-                    const [savedPage, savedMode, savedPanels] = await Promise.all([
-                        AsyncStorage.getItem(`progress_${uri}`),
+                    const [savedByFile, savedByAlbum, savedMode, savedPanels] = await Promise.all([
+                        AsyncStorage.getItem(uriProgressKey(profileId, uri)),
+                        AsyncStorage.getItem(albumProgressKey(profileId, album)),
                         AsyncStorage.getItem(VIEW_MODE_KEY),
                         AsyncStorage.getItem(PANEL_MODE_KEY),
                     ]);
-                    const pageNum = savedPage ? parseInt(savedPage, 10) : NaN;
+                    // La position suit l'album, qu'il soit ouvert depuis la Bibliothèque, les
+                    // Téléchargements ou l'accueil.
+                    const pageNum = (parseProgress(savedByAlbum) ?? parseProgress(savedByFile))?.page ?? NaN;
                     if (!isNaN(pageNum) && pageNum > 0) targetPage = pageNum;
                     if (isViewMode(savedMode)) mode = savedMode;
                     panels = savedPanels === "1";
@@ -200,12 +211,20 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ uri, title, onClose 
                     setViewMode(mode);
                     setPanelMode(panels);
                     setCurrentPage(actualTargetPage);
+                    currentPageRef.current = actualTargetPage;
+                    // Ignore les pages signalées pendant le placement sur la page mémorisée.
+                    restoringUntilRef.current = actualTargetPage > 0 ? Date.now() + 1500 : 0;
 
                     // Charger la page AVANT d'afficher la liseuse pour éviter le clignotement
                     await loadPageInternal(actualTargetPage, info.pageCount, width);
 
                     // Mainenant que l'image est prête (vignette), on affiche tout
                     setDocumentLoaded(true);
+                    if (actualTargetPage > 0) {
+                        showToast(t.reader.pageOf
+                            .replace("{page}", String(actualTargetPage + 1))
+                            .replace("{total}", String(info.pageCount)), 1500);
+                    }
 
                     // 4. Prefetch neighbors immediately
                     pdfCacheService.updateVisiblePage(actualTargetPage);
@@ -234,7 +253,7 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ uri, title, onClose 
         };
 
         init();
-    }, [uri]);
+    }, [uri, album, profileId]);
 
     const loadPageInternal = useCallback(async (pageNum: number, totalPagesCount: number, screenWidth: number) => {
         if (pageNum < 0 || pageNum >= totalPagesCount) return;
@@ -280,16 +299,37 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ uri, title, onClose 
 
     const saveProgress = useCallback(async (page: number) => {
         try {
-            await AsyncStorage.setItem(`progress_${uri}`, page.toString());
+            // "page/total" : la Bibliothèque affiche où en est le profil.
+            const value = `${page}/${totalPagesRef.current}`;
+            await AsyncStorage.multiSet([
+                [uriProgressKey(profileId, uri), value],
+                [albumProgressKey(profileId, album), value],
+            ]);
         } catch (e) {
             console.warn("ReaderScreen: Failed to save progress", e);
         }
-    }, [uri]);
+    }, [uri, album, profileId]);
+
+    // Sauvegarde aussi à la fermeture, au cas où la dernière page n'a pas encore été écrite.
+    const saveProgressRef = useRef(saveProgress);
+    saveProgressRef.current = saveProgress;
+    useEffect(() => () => {
+        if (totalPagesRef.current > 0) void saveProgressRef.current(currentPageRef.current);
+    }, []);
 
     const handlePageChange = useCallback((pageIndex: number) => {
         if (pageIndex === currentPage) return;
+        // Pendant la reprise, la liste annonce parfois la page 0 avant d'être placée.
+        if (Date.now() < restoringUntilRef.current && pageIndex !== currentPageRef.current) return;
+        restoringUntilRef.current = 0;
 
         setCurrentPage(pageIndex);
+        currentPageRef.current = pageIndex;
+        void saveProgress(pageIndex);
+        // Arrivé à la dernière page : l'album est coché « lu » (même si la coche avait été enlevée).
+        if (totalPagesRef.current > 0 && pageIndex === totalPagesRef.current - 1) {
+            AsyncStorage.setItem(albumFinishedKey(profileId, album), "1").catch(() => { });
+        }
 
         // Debounce external expensive ops so fast-scrolling doesn't queue 30 operations
         if (scrollTimeout.current) clearTimeout(scrollTimeout.current);
@@ -297,11 +337,10 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ uri, title, onClose 
         scrollTimeout.current = setTimeout(() => {
             if (isMountedRef.current) {
                 pdfCacheService.updateVisiblePage(pageIndex);
-                saveProgress(pageIndex);
                 if (!panelMode) pdfCacheService.prefetchAround(pageIndex, width);
             }
         }, 150); // 150ms debounce
-    }, [currentPage, saveProgress, width, panelMode]);
+    }, [currentPage, saveProgress, width, panelMode, profileId, album]);
 
     // onViewableItemsChanged must keep one identity for FlashList: it calls the
     // latest handlePageChange through this ref.
@@ -338,6 +377,24 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ uri, title, onClose 
         });
         handlePageChange(pageNum);
     }, [viewMode, handlePageChange, panelMode]);
+
+    // Tap sur une page : bord droit = page suivante, bord gauche = précédente
+    // (inversé en mode manga), milieu = barres. Page zoomée : seulement les barres.
+    const handlePageTap = useCallback((x: number, zoomed: boolean) => {
+        const zone = x / width;
+        if (zoomed || (zone >= 0.3 && zone <= 0.7)) {
+            toggleControls();
+            return;
+        }
+        const forward = viewMode === "manga" ? zone < 0.3 : zone > 0.7;
+        const target = currentPageRef.current + (forward ? 1 : -1);
+        if (target < 0 || target >= totalPagesRef.current) return;
+        flatListRef.current?.scrollToIndex({
+            index: indexOfPage(target, totalPagesRef.current, viewMode),
+            animated: true,
+        });
+        handlePageChange(target);
+    }, [width, viewMode, toggleControls, handlePageChange]);
 
     const retryPage = useCallback((pageNum: number) => {
         errorPagesRef.current.delete(pageNum);
@@ -382,30 +439,42 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({ uri, title, onClose 
                 error={isError}
                 width={width}
                 height={height}
-                onTap={toggleControls}
+                onTap={handlePageTap}
                 onRetry={() => retryPage(pageNum)}
                 themeColor={p.primaryBright}
                 errorLabel={t.reader.pageError}
                 retryLabel={t.reader.retry}
             />
         );
-    }, [pageUris, width, height, toggleControls, retryPage, loadPage, renderTick, p.primaryBright, language]);
+    }, [pageUris, width, height, handlePageTap, retryPage, loadPage, renderTick, p.primaryBright, language]);
 
 
     const keyExtractor = useCallback((item: number) => `page_${item}`, []);
+
+    if (documentError) {
+        return (
+            <View style={[styles.container, { backgroundColor: "#000", justifyContent: 'center', alignItems: 'center' }]}>
+                <Pressable
+                    onPress={onClose}
+                    style={[styles.backBtn, { position: "absolute", top: insets.top + 10, left: spacing.md }]}
+                    accessibilityLabel={t.reader.back}
+                >
+                    <Ionicons name="close" size={24} color={p.text} />
+                </Pressable>
+                <View style={styles.errorContainer}>
+                    <Ionicons name="alert-circle-outline" size={48} color={p.danger} />
+                    <Text style={[styles.errorText, { color: p.text }]}>
+                        {t.reader.openError}
+                    </Text>
+                </View>
+            </View>
+        );
+    }
 
     if (!documentLoaded) {
         return (
             <View style={[styles.container, { backgroundColor: "#000", justifyContent: 'center', alignItems: 'center' }]}>
                 <ActivityIndicator size="large" color={p.primaryBright} />
-                {documentError && (
-                    <View style={styles.errorContainer}>
-                        <Ionicons name="alert-circle-outline" size={48} color={p.danger} />
-                        <Text style={[styles.errorText, { color: p.text }]}>
-                            {t.reader.openError}
-                        </Text>
-                    </View>
-                )}
             </View>
         );
     }

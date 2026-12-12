@@ -193,8 +193,9 @@ class NativeDownloadService {
     /**
      * Annule un téléchargement
      * @param deleteFile Si true, supprime le fichier partiel
+     * @param partialUri Fichier SAF d'un téléchargement en pause (plus de tâche native)
      */
-    async cancelDownload(id: string, deleteFile: boolean = true): Promise<boolean> {
+    async cancelDownload(id: string, deleteFile: boolean = true, partialUri?: string): Promise<boolean> {
         if (Platform.OS !== 'android' || !NativeDownloadModule) {
             return false;
         }
@@ -205,7 +206,7 @@ class NativeDownloadService {
         this.errorListeners.delete(id);
 
         try {
-            return await NativeDownloadModule.cancelDownload(id, deleteFile);
+            return await NativeDownloadModule.cancelDownload(id, deleteFile, partialUri ?? null);
         } catch (e) {
             console.error('NativeDownload: cancelDownload error', e);
             return false;
@@ -260,6 +261,40 @@ class NativeDownloadService {
     }
 
     /**
+     * Retourne l'URI du sous-dossier `name` dans un dossier SAF, en le créant si besoin.
+     */
+    async ensureSafSubfolder(folderUri: string, name: string): Promise<string> {
+        if (!this.isAvailable() || !NativeDownloadModule.ensureSafSubfolder) {
+            throw new Error("Native SAF folders not available");
+        }
+        return await NativeDownloadModule.ensureSafSubfolder(folderUri, name);
+    }
+
+    /**
+     * Jaquette d'un dossier de BD (page 1 du premier tome), en cache : URI file:// ou null.
+     */
+    async getFolderCover(folderUri: string, width: number): Promise<string | null> {
+        if (!this.isAvailable() || !NativeDownloadModule.getFolderCover) return null;
+        try {
+            return await NativeDownloadModule.getFolderCover(folderUri, Math.round(width));
+        } catch {
+            return null;
+        }
+    }
+
+    /**
+     * Couverture d'un album (PDF, CBZ ou CBR) : sa page 1, en cache. URI file:// ou null.
+     */
+    async getFileCover(fileUri: string, name: string, size: number, modified: number, width: number): Promise<string | null> {
+        if (!this.isAvailable() || !NativeDownloadModule.getFileCover) return null;
+        try {
+            return await NativeDownloadModule.getFileCover(fileUri, name, size, modified, Math.round(width));
+        } catch {
+            return null;
+        }
+    }
+
+    /**
      * Liste rapide d'un dossier SAF avec métadonnées
      */
     async listSafDirectory(folderUri: string): Promise<Array<{
@@ -278,6 +313,12 @@ class NativeDownloadService {
             console.error("listSafDirectory error", e);
             return [];
         }
+    }
+
+    /** Tous les fichiers d'un dossier SAF, sous-dossiers compris, en un seul appel natif. */
+    async listSafTree(folderUri: string): Promise<Array<{ path: string; name: string }> | null> {
+        if (!this.isAvailable() || !NativeDownloadModule.listSafTree) return null;
+        return NativeDownloadModule.listSafTree(folderUri);
     }
 
     /**

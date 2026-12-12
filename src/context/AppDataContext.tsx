@@ -4,10 +4,11 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as FileSystem from "expo-file-system/legacy";
 import ReactNativeBlobUtil from "react-native-blob-util";
 
-import { expandNodesStructure, fetchNodeContent, fetchRootIndex, fetchFolderTreeUpToDepth, getDocumentDownloadUrl } from "../services/vk-service";
+import { expandNodesStructure, fetchTopicCovers, fetchTopicStats, fetchNodeContent, fetchRootIndex, fetchFolderTreeUpToDepth, getDocumentDownloadUrl } from "../services/vk-service";
 import * as FolderService from "../services/FolderService";
 import * as NativeNotification from "../services/NativeNotification";
 import { nativeDownload } from "../services/NativeDownload";
+import { createFreshDocUrl } from "../services/freshDocUrl";
 import { setupNotifications } from "../services/NotificationService";
 import { getT } from "../i18n";
 import { describeVkError } from "../services/vk-errors";
@@ -34,6 +35,10 @@ type AppDataContextType = {
   refreshCurrent: () => Promise<void>;
   clearCache: () => Promise<void>;
   getDownloadDirUri: () => string | null;
+  loadMissingSeriesFiles: (
+    onProgress: (done: number, total: number) => void,
+    isCancelled: () => boolean,
+  ) => Promise<VkNode[] | null>;
   deleteLocalFile: (uri: string) => Promise<void>;
   globalSearchNodes: VkNode[];
   readingFile: { uri: string; title: string; isConverted?: boolean } | null;
@@ -80,13 +85,36 @@ const truncate = (str: string, n: number) => {
   return (str.length > n) ? str.slice(0, n - 1) + '...' : str;
 };
 
+// Relire tout le catalogue coûte des centaines de lectures à VK, qui bloque les
+// comptes et les applications trop gourmands : le rafraîchissement de fond n'a lieu
+// que si la dernière synchronisation complète date de plus de 6 heures.
+const BACKGROUND_REFRESH_MIN_GAP_MS = 6 * 60 * 60 * 1000;
+// Après un échec (hors ligne, VK qui limite) : pas de nouvel essai avant ce délai.
+const BACKGROUND_REFRESH_RETRY_MS = 30 * 60 * 1000;
+// Export de la liste : pause entre deux groupes de séries lus sur VK.
+const SERIES_CHUNK_PAUSE_MS = 1000;
+
 const STORAGE_KEYS = {
   syncedData: "vk_synced_data_mobile",
   downloads: "vk_downloads_mobile",
   hasFullSynced: "vk_full_synced_mobile",
+  lastFullSync: "vk_last_full_sync_mobile",
 };
 
 const DOWNLOAD_DIR_NAME = "vkomic-downloads";
+
+// Cache des jaquettes et stats VK par série (id du nœud).
+const TOPIC_META_KEY = "vk_topic_meta_v1";
+const STATS_TTL_MS = 6 * 60 * 60 * 1000;
+const COVER_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+type TopicMeta = {
+  coverUrl?: string;
+  coverAt?: number;
+  likes?: number;
+  messages?: number;
+  updated?: number;
+  statsAt?: number;
+};
 const VK_DOWNLOAD_HEADERS = {
   "User-Agent": "Vkomic/1.4.2 (+https://github.com/G-kylexy/vkomic)",
   Accept: "*/*",
@@ -161,15 +189,27 @@ const validateIosDownload = async (result: any, item: DownloadItem) => {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-// Refusals that retrying straight away cannot fix: VK's file storage answers
-// some files with an instant 5xx "temporarily unavailable" page for days, and
-// deleted files with its "Fichier non disponible ou supprimé" HTML page.
-const vkRefusalReason = (error: unknown): DownloadItem["errorReason"] => {
+// VK's file storage answers some files with an instant 5xx "temporarily
+// unavailable" page for days, and deleted files with its "Fichier non disponible
+// ou supprimé" HTML page. Links are renewed before each download, so a 403/404 is
+// a refusal too, not an old link.
+const downloadFailureReason = (error: unknown): DownloadItem["errorReason"] => {
   if (!(error instanceof Error)) return undefined;
-  if (/HTTP Error: 5\d\d\b/.test(error.message)) return "vkUnavailable";
-  if (error.message.includes("HTML page instead of the requested file")) return "vkDeleted";
+  const message = error.message;
+  const status = Number(message.match(/HTTP Error: (\d{3})\b/)?.[1]);
+  if (status >= 500) return "vkUnavailable";
+  if (status === 403 || status === 404 || status === 410) return "vkRefused";
+  if (status === 429 || status === 418) return "vkRateLimited";
+  if (message.includes("HTML page instead of the requested file")) return "vkDeleted";
+  if (/ENOSPC|No space left|EACCES|Permission denied|SAF document/i.test(message)) return "fsError";
+  if (/timeout|timed out|connect|resolve host|unexpected end of stream|reset|network|SSL/i.test(message)) return "networkError";
   return undefined;
 };
+
+// Asking again two seconds later only helps when the connection dropped.
+const isRetryUseful = (reason: DownloadItem["errorReason"]) => !reason || reason === "networkError";
+
+const freshDocUrl = createFreshDocUrl(fetchNodeContent);
 
 // Anyone can post on the VK board: never save files that install or run when opened.
 const BLOCKED_EXTENSIONS = new Set([
@@ -260,6 +300,18 @@ const clearSpeed = (speedRef: React.RefObject<Map<string, { bytes: number; at: n
   speedRef.current?.delete(id);
 };
 
+const resolvePath = (nodes: VkNode[] | null, targetId: string, currentPath: VkNode[] = []): VkNode[] | null => {
+  if (!nodes) return null;
+  for (const n of nodes) {
+    if (n.id === targetId) return [...currentPath, n];
+    if (n.children) {
+      const found = resolvePath(n.children, targetId, [...currentPath, n]);
+      if (found) return found;
+    }
+  }
+  return null;
+};
+
 // Single source of truth for temp file path - used by both processDownload and resumeDownload
 const getTempFilePath = (id: string, extension?: string): string => {
   const ext = extension ? `.${extension}` : '';
@@ -285,6 +337,8 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({
   const [searchQuery, setSearchQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [hasFullSynced, setHasFullSynced] = useState(false);
+  // Le catalogue enregistré est relu : le rafraîchissement de fond peut s'y fusionner.
+  const [isHydrated, setIsHydrated] = useState(false);
 
   const [downloads, setDownloads] = useState<DownloadItem[]>([]);
   const [readingFile, setReadingFile] = useState<{ uri: string; title: string; isConverted?: boolean } | null>(null);
@@ -296,6 +350,9 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({
   // Batched progress updates to avoid race conditions with multiple concurrent downloads
   const pendingProgressRef = useRef(new Map<string, Partial<DownloadItem>>());
   const retryCountRef = useRef(new Map<string, number>());
+  // Latest start of each download: a pause or cancel while VK is asked for the
+  // link ends it, so the file does not start anyway afterwards.
+  const startAttemptRef = useRef(new Map<string, object>());
   const lastSavedSyncedDataRef = useRef<VkNode[] | null>(null);
   const lastNotifRef = useRef(new Map<string, number>()); // Throttle notifications to 1s
   const MAX_AUTO_RETRIES = 3;
@@ -472,7 +529,7 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({
   // Les liens "nus" https://vk.com/doc{owner}_{id} (sans hash/dl) font renvoyer à VK
   // la page HTML du document (~quelques Ko) au lieu du fichier. On les résout via
   // docs.getById pour obtenir une URL signée valide (avec hash/dl).
-  const resolveDownloadUrl = async (item: DownloadItem): Promise<string> => {
+  const resolveStoredUrl = async (item: DownloadItem): Promise<string> => {
     const vkDocumentMatch = item.url.match(
       /^https?:\/\/(?:[a-z0-9-]+\.)?vk\.(?:com|ru)\/doc(-?\d+)_(\d+)(?:[/?#].*)?$/i
     );
@@ -497,6 +554,16 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({
     throw new Error("Impossible d'obtenir une URL de téléchargement directe depuis VK");
   };
 
+  // `item.url` keeps the link of the catalog, which finds the download of a file.
+  const resolveDownloadUrl = async (item: DownloadItem): Promise<string> => {
+    const attempt = startAttemptRef.current.get(item.id);
+    const fresh = isTokenInvalid ? null : await freshDocUrl(token, syncedDataRef.current, item);
+    if (fresh) console.log(`[Download] Fresh VK link for ${item.title}`);
+    const url = fresh ?? await resolveStoredUrl(item);
+    if (!attempt || startAttemptRef.current.get(item.id) !== attempt) throw new Error("Download canceled");
+    return url;
+  };
+
   const completeIosDownload = async (item: DownloadItem, result: any) => {
     await validateIosDownload(result, item);
     pendingProgressRef.current.delete(item.id);
@@ -517,8 +584,21 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({
   };
 
   const runAndroidDownload = async (item: DownloadItem) => {
-    const dir = getDownloadDirUri();
-    const isSaf = dir && isSafUri(dir);
+    const rootDir = getDownloadDirUri();
+    const isSaf = !!rootDir && isSafUri(rootDir);
+    let dir = rootDir;
+
+    // One folder per comic: "truc/<fichier>". A resumed download already has its
+    // document URI, so the folder only matters for new files.
+    const subFolder = item.subFolder ? safeFilename(item.subFolder).replace(/^[\s.]+|[\s.]+$/g, "") : "";
+    if (subFolder && rootDir) {
+      if (isSaf) {
+        dir = await nativeDownload.ensureSafSubfolder(rootDir, subFolder);
+      } else {
+        dir = `${rootDir}/${subFolder}`;
+        await ensureDir(dir);
+      }
+    }
 
     const downloadUrl = await resolveDownloadUrl(item);
 
@@ -604,7 +684,7 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({
       };
 
       try {
-        if (isSaf && nativeDownload.isAvailable()) {
+        if (isSaf && dir && nativeDownload.isAvailable()) {
           console.log(`[NativeDownload] Starting direct SAF download for ${item.title} -> ${dir}`);
           const existingSafUri = (item.path && item.path.startsWith("content://")) ? item.path : undefined;
           await nativeDownload.startDownloadToSaf(item.id, downloadUrl, dir, fileName, mimeType, callbacks, existingSafUri);
@@ -626,6 +706,25 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({
                   if (finalUri) finalPath = finalUri;
                 } catch (e) {
                   console.warn("[NativeDownload] SAF finalization failed:", e);
+                }
+              } else if (dir) {
+                queueProgressUpdate(item.id, { progress: 99, speed: "Finalisation..." });
+                const fs = ReactNativeBlobUtil.fs;
+                const target = `${dir}/${fileName}`;
+                const copying = `${target}.copying`;
+                try {
+                  if (await fs.exists(copying)) await fs.unlink(copying);
+                  await fs.cp(tempPath, copying);
+                  const [src, dst] = await Promise.all([fs.stat(tempPath), fs.stat(copying)]);
+                  if (Number(src.size) !== Number(dst.size)) {
+                    throw new Error(`size mismatch ${src.size} != ${dst.size}`);
+                  }
+                  await fs.mv(copying, target);
+                  await fs.unlink(tempPath).catch(() => {});
+                  finalPath = target;
+                } catch (e) {
+                  await fs.unlink(copying).catch(() => {});
+                  console.warn("[NativeDownload] Move to download folder failed:", e);
                 }
               }
 
@@ -669,6 +768,7 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({
     // Safety check: if somehow we are called but item is not pending/downloading/error
     // Actually, we force status to downloading here
     startingRef.current.add(item.id);
+    startAttemptRef.current.set(item.id, {});
 
     const dir = await ensureDownloadsDir();
     if (!dir) {
@@ -712,15 +812,15 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({
 
         const isCanceled = err?.message?.includes('canceled') || err?.message?.includes('Canceled');
         if (!isCanceled) {
-          const refusal = vkRefusalReason(err);
+          const reason = downloadFailureReason(err);
           // Auto-retries only restart downloads in the "error" state; left in
           // "downloading", the item stayed at 0% and kept its queue slot forever.
           upsertDownload(item.id, {
             status: "error",
             speed: "",
-            ...(refusal ? { errorReason: refusal } : {}),
+            errorReason: reason,
           });
-          if (refusal || !scheduleAutoRetry(item.id, item.title)) {
+          if (!isRetryUseful(reason) || !scheduleAutoRetry(item.id, item.title)) {
             NativeNotification.cancelNotification(item.id);
             NativeNotification.showErrorNotification(item.id, item.title);
           }
@@ -773,7 +873,7 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({
       resumablesRef.current.delete(item.id);
       startingRef.current.delete(item.id);
       clearSpeed(speedRef, item.id);
-      const refusal = vkRefusalReason(err);
+      const reason = downloadFailureReason(err);
 
       setDownloads((prev) => {
         const d = prev.find(x => x.id === item.id);
@@ -785,14 +885,14 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({
             ...next[idx],
             status: 'error',
             speed: "",
-            ...(refusal ? { errorReason: refusal } : {}),
+            errorReason: reason,
           };
         }
         return next;
       });
 
       const isManualPause = item.status === 'paused';
-      if (!isManualPause && !refusal) {
+      if (!isManualPause && isRetryUseful(reason)) {
         scheduleAutoRetry(item.id, item.title);
       }
     }
@@ -815,6 +915,13 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({
     } finally {
       prefetchRef.current = false;
     }
+  };
+
+  // Date de la dernière lecture complète du catalogue, gardée d'une ouverture à l'autre.
+  const lastFullSyncRef = useRef(0);
+  const markFullSync = () => {
+    lastFullSyncRef.current = Date.now();
+    AsyncStorage.setItem(STORAGE_KEYS.lastFullSync, String(lastFullSyncRef.current)).catch(() => { });
   };
 
   const syncRoot = async () => {
@@ -847,6 +954,7 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({
         setHasFullSynced(true);
         setSyncedData(prev => prev ? mergeTrees(nodes, prev) : nodes);
         setNavPath([]);
+        markFullSync();
         await AsyncStorage.setItem(STORAGE_KEYS.hasFullSynced, "true");
       }
     } catch (err) {
@@ -897,18 +1005,6 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({
     if (isTokenInvalid) { setError(t.browser.errorSessionExpired); return; }
     setError(null);
 
-    const resolvePath = (nodes: VkNode[] | null, targetId: string, currentPath: VkNode[] = []): VkNode[] | null => {
-      if (!nodes) return null;
-      for (const n of nodes) {
-        if (n.id === targetId) return [...currentPath, n];
-        if (n.children) {
-          const found = resolvePath(n.children, targetId, [...currentPath, n]);
-          if (found) return found;
-        }
-      }
-      return null;
-    };
-
     let initialNewPath: VkNode[] | null = null;
     const isSearching = searchQuery.trim().length > 0;
 
@@ -924,19 +1020,24 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({
       setIsLoadingNode(true);
       try {
         const loaded = await fetchNodeContent(token, node);
+        let tree: VkNode[] | null = null;
         if (syncedData) {
           const updateTree = (nodes: VkNode[]): VkNode[] => nodes.map(n => {
             if (n.id === loaded.id) return mergeTrees([loaded], [n])[0];
             if (n.children) return { ...n, children: updateTree(n.children) };
             return n;
           });
-          setSyncedData(updateTree(syncedData));
+          tree = updateTree(syncedData);
+          setSyncedData(tree);
         }
+        // Les dossiers parents du chemin sont des copies : on les reprend dans l'arbre
+        // à jour, sinon en revenant en arrière la série n'aurait pas sa jaquette.
+        const fresh = (n: VkNode) => (tree && resolvePath(tree, n.id)?.slice(-1)[0]) || n;
 
         if (initialNewPath) {
-          setNavPath([...initialNewPath.slice(0, -1), loaded]);
+          setNavPath([...initialNewPath.slice(0, -1).map(fresh), loaded]);
         } else {
-          setNavPath((prev) => [...prev, loaded]);
+          setNavPath((prev) => [...prev.map(fresh), loaded]);
         }
       } catch (err) {
         setError(describeVkError(err, t, t.browser.errorLoad));
@@ -957,12 +1058,14 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({
     let cancelled = false;
     const hydrate = async () => {
       try {
-        const [treeRaw, downloadsRaw, fullSyncRaw] = await Promise.all([
+        const [treeRaw, downloadsRaw, fullSyncRaw, lastFullSyncRaw] = await Promise.all([
           AsyncStorage.getItem(STORAGE_KEYS.syncedData),
           AsyncStorage.getItem(STORAGE_KEYS.downloads),
           AsyncStorage.getItem(STORAGE_KEYS.hasFullSynced),
+          AsyncStorage.getItem(STORAGE_KEYS.lastFullSync),
         ]);
         if (cancelled) return;
+        lastFullSyncRef.current = Number(lastFullSyncRaw) || 0;
         if (treeRaw) {
           const tree: VkNode[] = JSON.parse(treeRaw);
           lastSavedSyncedDataRef.current = tree;
@@ -997,6 +1100,7 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({
         }
         if (fullSyncRaw === "true") setHasFullSynced(true);
       } catch { }
+      if (!cancelled) setIsHydrated(true);
     };
     void hydrate();
     void setupNotifications();
@@ -1051,6 +1155,55 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({
     void syncRoot();
   }, [isReady, autoSync, token, isSyncing, syncedData, isTokenInvalid]);
 
+  // Rafraîchit le catalogue en tâche de fond à l'ouverture de l'application et au
+  // retour au premier plan, s'il n'a pas été relu en entier depuis 6 heures.
+  // Même récupération que le bouton de synchronisation, mais sans écran de
+  // chargement ni retour à la racine : le dossier ouvert reste affiché, et une
+  // erreur réseau passe sous silence. Sans catalogue enregistré, la première
+  // synchronisation reste la visible (bouton ou synchronisation automatique).
+  const backgroundRefreshingRef = useRef(false);
+  const lastBackgroundAttemptRef = useRef(0);
+  const backgroundRefreshRef = useRef<() => void>(() => { });
+  backgroundRefreshRef.current = () => {
+    if (!isReady || !isHydrated || !syncedData || !token || isTokenInvalid || isSyncing) return;
+    if (backgroundRefreshingRef.current) return;
+    const now = Date.now();
+    // Une date dans le futur (horloge changée) ne doit pas bloquer le rafraîchissement.
+    const sinceFullSync = now - Math.min(lastFullSyncRef.current, now);
+    if (sinceFullSync < BACKGROUND_REFRESH_MIN_GAP_MS) return;
+    if (now - lastBackgroundAttemptRef.current < BACKGROUND_REFRESH_RETRY_MS) return;
+    backgroundRefreshingRef.current = true;
+    lastBackgroundAttemptRef.current = now;
+    void (async () => {
+      try {
+        const nodes = await fetchFolderTreeUpToDepth(token, groupId, topicId, 4);
+        if (nodes && nodes.length > 0) {
+          setSyncedData((prev) => (prev ? mergeTrees(nodes, prev) : nodes));
+          setHasFullSynced(true);
+          markFullSync();
+          setStatus((prev: any) => ({ ...prev, lastSync: Date.now() }));
+          await AsyncStorage.setItem(STORAGE_KEYS.hasFullSynced, "true");
+        }
+      } catch (err) {
+        console.warn("Background refresh failed", err);
+      } finally {
+        backgroundRefreshingRef.current = false;
+      }
+    })();
+  };
+
+  const hasSyncedData = !!syncedData;
+  useEffect(() => {
+    backgroundRefreshRef.current();
+  }, [isReady, isHydrated, hasSyncedData, token, isTokenInvalid]);
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener("change", (state) => {
+      if (state === "active") backgroundRefreshRef.current();
+    });
+    return () => subscription.remove();
+  }, []);
+
   useEffect(() => {
     const handle = setTimeout(() => setDebouncedQuery(searchQuery), 180);
     return () => clearTimeout(handle);
@@ -1084,6 +1237,121 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const currentFolder = navPath.length > 0 ? navPath[navPath.length - 1] : null;
   const rawCurrentNodes = (currentFolder?.children ?? syncedData ?? []) as VkNode[];
+
+  /**
+   * Applique des champs à des nœuds de l'arbre et du chemin, par id. Ne recrée que
+   * les nœuds modifiés et leurs parents (l'arbre compte des milliers de séries).
+   */
+  const patchNodes = (
+    patches: Record<string, Partial<VkNode>>,
+    accept: (n: VkNode) => boolean = () => true,
+  ) => {
+    const apply = (nodes: VkNode[]): VkNode[] => {
+      let changed = false;
+      const next = nodes.map((n) => {
+        const patch = patches[n.id] && accept(n) ? patches[n.id] : undefined;
+        const children = n.children ? apply(n.children) : n.children;
+        if (!patch && children === n.children) return n;
+        changed = true;
+        return { ...n, ...patch, children };
+      });
+      return changed ? next : nodes;
+    };
+    setSyncedData((prev) => (prev ? apply(prev) : prev));
+    setNavPath((prev) => apply(prev));
+  };
+
+  /*
+   * Cache disque des jaquettes et stats des séries, séparé du catalogue : il survit
+   * aux synchronisations et s'affiche dès l'ouverture d'un dossier, avant VK.
+   * Les stats sont relues après STATS_TTL_MS, les jaquettes après COVER_TTL_MS.
+   */
+  const topicMetaRef = useRef<Record<string, TopicMeta>>({});
+  const [topicMetaLoaded, setTopicMetaLoaded] = useState(false);
+  const topicMetaSaveRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    AsyncStorage.getItem(TOPIC_META_KEY)
+      .then((raw) => { if (raw) topicMetaRef.current = JSON.parse(raw) || {}; })
+      .catch(() => { })
+      .finally(() => setTopicMetaLoaded(true));
+  }, []);
+  const recordTopicMeta = (entries: Record<string, TopicMeta>) => {
+    Object.entries(entries).forEach(([id, meta]) => {
+      topicMetaRef.current[id] = { ...topicMetaRef.current[id], ...meta };
+    });
+    if (topicMetaSaveRef.current) clearTimeout(topicMetaSaveRef.current);
+    topicMetaSaveRef.current = setTimeout(() => {
+      AsyncStorage.setItem(TOPIC_META_KEY, JSON.stringify(topicMetaRef.current)).catch(() => { });
+    }, 2000);
+  };
+
+  // Jaquettes et stats des séries affichées : d'abord le cache, puis VK pour ce qui
+  // manque ou a vieilli. Chaque série n'est demandée qu'une fois par session.
+  const coverRequestedRef = useRef(new Set<string>());
+  const statsRequestedRef = useRef(new Set<string>());
+  useEffect(() => {
+    // Racine : catégories ; 1er niveau : genres (sujets d'index). Les séries commencent au 2e niveau.
+    if (!topicMetaLoaded || navPath.length < 2) return;
+    const now = Date.now();
+    const series = rawCurrentNodes.filter((n) => n.type !== "file" && n.vkTopicId);
+    if (series.length === 0) return;
+
+    const fromCache: Record<string, Partial<VkNode>> = {};
+    series.forEach((n) => {
+      const meta = topicMetaRef.current[n.id];
+      if (!meta) return;
+      const patch: Partial<VkNode> = {};
+      if (!n.coverUrl && meta.coverUrl) patch.coverUrl = meta.coverUrl;
+      if (meta.statsAt && meta.statsAt > (n.statsAt ?? 0)) {
+        Object.assign(patch, { likes: meta.likes, messages: meta.messages, updated: meta.updated, statsAt: meta.statsAt });
+      }
+      if (Object.keys(patch).length > 0) fromCache[n.id] = patch;
+    });
+    if (Object.keys(fromCache).length > 0) patchNodes(fromCache);
+
+    if (!token || isTokenInvalid) return;
+    // Pas d'annulation : appliquer les résultats après avoir quitté le dossier est sans risque.
+    const needCovers = series.filter((n) => {
+      const meta = topicMetaRef.current[n.id];
+      const known = n.coverUrl || meta?.coverUrl || (meta?.coverAt && now - meta.coverAt < COVER_TTL_MS);
+      return !known && !coverRequestedRef.current.has(n.id);
+    });
+    if (needCovers.length > 0) {
+      needCovers.forEach((n) => coverRequestedRef.current.add(n.id));
+      const found = new Set<string>();
+      void fetchTopicCovers(token, needCovers, (covers) => {
+        const patches: Record<string, Partial<VkNode>> = {};
+        const metas: Record<string, TopicMeta> = {};
+        Object.entries(covers).forEach(([id, coverUrl]) => {
+          found.add(id);
+          patches[id] = { coverUrl };
+          metas[id] = { coverUrl, coverAt: Date.now() };
+        });
+        patchNodes(patches, (n) => !n.coverUrl);
+        recordTopicMeta(metas);
+      }).then(() => {
+        // Sans photo dans le sujet : on ne redemande pas avant COVER_TTL_MS.
+        const misses: Record<string, TopicMeta> = {};
+        needCovers.forEach((n) => { if (!found.has(n.id)) misses[n.id] = { coverAt: Date.now() }; });
+        if (Object.keys(misses).length > 0) recordTopicMeta(misses);
+      });
+    }
+
+    const needStats = series.filter((n) => {
+      const statsAt = Math.max(n.statsAt ?? 0, topicMetaRef.current[n.id]?.statsAt ?? 0);
+      return now - statsAt > STATS_TTL_MS && !statsRequestedRef.current.has(n.id);
+    });
+    if (needStats.length > 0) {
+      needStats.forEach((n) => statsRequestedRef.current.add(n.id));
+      void fetchTopicStats(token, needStats, (stats) => {
+        const statsAt = Date.now();
+        const patches: Record<string, Partial<VkNode>> = {};
+        Object.entries(stats).forEach(([id, st]) => { patches[id] = { ...st, statsAt }; });
+        patchNodes(patches);
+        recordTopicMeta(patches as Record<string, TopicMeta>);
+      });
+    }
+  }, [currentFolder?.id, rawCurrentNodes, token, isTokenInvalid, topicMetaLoaded]);
 
   const currentNodes = useMemo(() => {
     const q = normalizeText(debouncedQuery);
@@ -1146,6 +1414,19 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({
     });
   };
 
+  const downloadSubFolder = (node: VkNode) => {
+    const current = navPath.length > 0 ? navPath[navPath.length - 1] : null;
+    let parent: VkNode | null;
+    if (current?.children?.some((c) => c.id === node.id)) {
+      parent = current;
+    } else {
+      const path = resolvePath(syncedData, node.id);
+      parent = path && path.length > 1 ? path[path.length - 2] : null;
+    }
+    const name = parent?.title || node.title.replace(/\.[a-z0-9]{2,5}$/i, "");
+    return safeFilename(name).replace(/^[\s.]+|[\s.]+$/g, "") || undefined;
+  };
+
   const addDownload = async (node: VkNode) => {
     if (node.type !== "file" || !node.url) { setError(t.browser.errorNoUrl); return; }
     if (isBlockedFileType(node)) { setError(t.downloads.errorBlockedType); return; }
@@ -1167,12 +1448,14 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({
       vkOwnerId: node.vkOwnerId,
       vkDocId: node.vkDocId,
       vkAccessKey: node.vkAccessKey,
+      subFolder: downloadSubFolder(node),
     };
     setDownloads((prev) => [item, ...prev]);
     // Note: On ne notifie plus ici car le DownloadManager affiche sa propre notification avec barre de progression
   };
 
   const pauseDownload = async (id: string) => {
+    startAttemptRef.current.delete(id);
     // First update status to paused
     setDownloads(prev => prev.map(d => d.id === id ? { ...d, status: 'paused', speed: "" } : d));
 
@@ -1260,6 +1543,7 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({
         return;
       }
       startingRef.current.add(id);
+      startAttemptRef.current.set(id, {});
 
       console.log("Resuming via Surgical Method for:", current.title);
       setDownloads(prev => prev.map(d => d.id === id ? { ...d, status: 'downloading', speed: "" } : d));
@@ -1271,7 +1555,7 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({
         startingRef.current.delete(id); // Clean up on failure
         const isCanceled = e?.message?.includes('canceled') || e?.message?.includes('Canceled');
         if (!isCanceled) {
-          upsertDownload(id, { status: "error", speed: "" });
+          upsertDownload(id, { status: "error", speed: "", errorReason: downloadFailureReason(e) });
         }
       }
       return;
@@ -1284,11 +1568,15 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const cancelDownload = async (id: string, silent: boolean = false) => {
     const item = downloads.find((d) => d.id === id);
+    startAttemptRef.current.delete(id);
     setDownloads(prev => prev.map(d => d.id === id ? { ...d, status: 'canceled', speed: "", resumeData: null } : d));
 
     // Android: Use native module to cancel and delete file
     if (Platform.OS === 'android') {
-      await nativeDownload.cancelDownload(id, true); // true = delete partial file
+      // Unfinished only: for a completed download, `path` is the user's comic.
+      const unfinished = item?.status === 'paused' || item?.status === 'downloading';
+      const partialUri = unfinished && item?.path && isSafUri(item.path) ? item.path : undefined;
+      await nativeDownload.cancelDownload(id, true, partialUri); // true = delete partial file
     }
 
     // Cancel iOS resumable if exists
@@ -1443,10 +1731,67 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({
     };
   }, []);
 
+  /**
+   * Lit sur VK les séries dont on ne connaît pas encore les fichiers (toutes
+   * catégories ; la synchro de démarrage ne descend jusqu'aux fichiers que pour
+   * une seule). 25 sujets par appel execute. Le catalogue est complété au fur et
+   * à mesure, puis renvoyé. Séries = 3e niveau de l'arbre (catégorie > genre > série).
+   */
+  const loadMissingSeriesFiles = async (
+    onProgress: (done: number, total: number) => void,
+    isCancelled: () => boolean,
+  ): Promise<VkNode[] | null> => {
+    const tree = syncedDataRef.current;
+    if (!tree || !token || isTokenInvalid) return tree;
+    const missing: VkNode[] = [];
+    const seen = new Set<string>();
+    const walk = (nodes: VkNode[], depth: number) => {
+      for (const n of nodes) {
+        if (n.type === "file") continue;
+        if (depth >= 2) {
+          const hasFiles = n.children?.some((c) => c.type === "file");
+          if (!n.isLoaded && !hasFiles && n.vkGroupId && n.vkTopicId && !seen.has(n.id)) {
+            seen.add(n.id);
+            missing.push(n);
+          }
+          continue;
+        }
+        if (n.children) walk(n.children, depth + 1);
+      }
+    };
+    walk(tree, 0);
+    const CHUNK = 125; // 5 appels execute de 25 sujets en parallèle
+    let latest = tree;
+    for (let i = 0; i < missing.length && !isCancelled(); i += CHUNK) {
+      onProgress(i, missing.length);
+      if (i > 0) await new Promise((r) => setTimeout(r, SERIES_CHUNK_PAUSE_MS));
+      try {
+        const expanded = await expandNodesStructure(token, missing.slice(i, i + CHUNK));
+        const byId = new Map(expanded.filter((n) => n.isLoaded).map((n) => [n.id, n]));
+        const replace = (nodes: VkNode[]): VkNode[] => nodes.map((n) => {
+          const fresh = byId.get(n.id);
+          if (fresh) return mergeTrees([fresh], [n])[0];
+          return n.children ? { ...n, children: replace(n.children) } : n;
+        });
+        latest = replace(syncedDataRef.current || latest);
+        syncedDataRef.current = latest;
+        setSyncedData(latest);
+      } catch (e) {
+        // Insister pendant que VK limite les requêtes aggraverait les choses : la suite
+        // sera lue à l'export suivant.
+        console.warn("Chargement des séries pour l'export interrompu", e);
+        break;
+      }
+    }
+    onProgress(missing.length, missing.length);
+    saveSyncedData();
+    return latest;
+  };
+
   const value = useMemo<AppDataContextType>(() => ({
     syncedData, navPath, isSyncing, isLoadingNode, error, searchQuery, setSearchQuery,
     hasFullSynced, currentNodes, currentFolder, syncRoot, syncAll, resetLibrary, openNode, goHome, goUp, refreshCurrent,
-    clearCache, getDownloadDirUri, deleteLocalFile, globalSearchNodes,
+    clearCache, getDownloadDirUri, loadMissingSeriesFiles, deleteLocalFile, globalSearchNodes,
     readingFile, setReadingFile,
   }), [
     syncedData, navPath, isSyncing, isLoadingNode, error, searchQuery,

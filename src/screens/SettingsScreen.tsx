@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import Constants from "expo-constants";
 import {
   ScrollView,
@@ -18,10 +18,12 @@ import { Section } from "../components/Section";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { useVk } from "../context/VkContext";
 import { useVkSignIn } from "../hooks/useVkSignIn";
-import { useAppData } from "../context/AppDataContext";
+import { useAppData, useDownloads } from "../context/AppDataContext";
+import { useProfiles, Profile } from "../context/ProfileContext";
 import { getT, Language } from "../i18n";
 import { radius, spacing, tabAccents } from "../theme";
 import { requestFolderPermission, getFolderDisplayName } from "../services/FolderService";
+import { exportLibraryList } from "../services/LibraryExport";
 
 // Écran Paramètres (mobile).
 export const SettingsScreen: React.FC = () => {
@@ -41,7 +43,16 @@ export const SettingsScreen: React.FC = () => {
     logout,
   } = useVk();
 
-  const { resetLibrary, clearCache } = useAppData();
+  const { resetLibrary, clearCache, getDownloadDirUri, loadMissingSeriesFiles } = useAppData();
+  const { downloads } = useDownloads();
+  const { profiles, activeProfile, switchProfile, addProfile, removeProfile } = useProfiles();
+  const [newProfileName, setNewProfileName] = useState("");
+  const [profileToDelete, setProfileToDelete] = useState<Profile | null>(null);
+
+  const handleAddProfile = async () => {
+    const created = await addProfile(newProfileName);
+    if (created) setNewProfileName("");
+  };
 
   const t = getT(language);
   const accent = tabAccents.settings;
@@ -110,6 +121,44 @@ export const SettingsScreen: React.FC = () => {
       await setDownloadPath(folderDialog.folderUri);
     }
     setFolderDialog({ visible: false, folderName: "", folderUri: "" });
+  };
+
+  // null : pas d'export en cours ; total 0 : écriture du fichier ; sinon lecture des séries.
+  const [exportProgress, setExportProgress] = useState<{ done: number; total: number } | null>(null);
+  const isExporting = exportProgress !== null;
+  const exportCancelRef = useRef(false);
+  const handleExportList = async () => {
+    if (isExporting) {
+      exportCancelRef.current = true;
+      return;
+    }
+    exportCancelRef.current = false;
+    const root = getDownloadDirUri();
+    setExportProgress({ done: 0, total: 0 });
+    try {
+      // Séries dont on ne connaît pas encore les albums : lues une fois sur VK, puis gardées.
+      const tree = await loadMissingSeriesFiles(
+        (done, total) => setExportProgress({ done, total: done < total ? total : 0 }),
+        () => exportCancelRef.current,
+      );
+      if (exportCancelRef.current) return;
+      const count = await exportLibraryList(tree, root, activeProfile, downloads, {
+        header: t.settings.exportListHeader,
+        summary: t.settings.exportListSummary,
+        pageProgress: t.profiles.pageProgress,
+        dialogTitle: t.settings.exportList,
+        onTablet: t.settings.exportOnTablet,
+        linkDeleted: t.downloads.labelVkDeleted,
+        linkUnavailable: t.downloads.labelVkUnavailable,
+        offCatalog: t.settings.exportOffCatalog,
+      });
+      if (count === 0) Alert.alert(t.common.info, t.settings.exportListEmpty);
+    } catch (e) {
+      console.error("Export de la liste impossible", e);
+      Alert.alert(t.common.error, t.settings.exportListError);
+    } finally {
+      setExportProgress(null);
+    }
   };
 
   const handleResetDatabase = () => {
@@ -213,6 +262,63 @@ export const SettingsScreen: React.FC = () => {
           </Pressable>
         </Section>
 
+        <Section title={t.profiles.title}>
+          <Text style={[styles.inlineText, { color: palette.muted, fontSize: 12 }]}>{t.profiles.hint}</Text>
+          {profiles.map((profile) => {
+            const active = profile.id === activeProfile.id;
+            return (
+              <View key={profile.id} style={styles.cardItemRow}>
+                <Pressable
+                  style={[styles.rowText, { flexDirection: "row", alignItems: "center", gap: 10 }]}
+                  accessibilityLabel={t.profiles.switchTo.replace("{name}", profile.name)}
+                  onPress={() => void switchProfile(profile.id)}
+                >
+                  <Ionicons
+                    name={active ? "radio-button-on" : "radio-button-off"}
+                    size={20}
+                    color={active ? accent.accentBright : palette.subtle}
+                  />
+                  <Text style={[styles.label, { color: palette.text }]}>{profile.name}</Text>
+                  {active && (
+                    <Text style={[styles.inlineText, { color: accent.accentBright, fontSize: 12, fontWeight: "800" }]}>
+                      {t.profiles.active}
+                    </Text>
+                  )}
+                </Pressable>
+                {profile.id !== profiles[0].id && (
+                  <Pressable hitSlop={8} onPress={() => setProfileToDelete(profile)}>
+                    <Ionicons name="trash-outline" size={18} color={palette.danger} />
+                  </Pressable>
+                )}
+              </View>
+            );
+          })}
+          <View style={[styles.rowInputs, { alignItems: "center" }]}>
+            <TextInput
+              value={newProfileName}
+              onChangeText={setNewProfileName}
+              placeholder={t.profiles.addPlaceholder}
+              placeholderTextColor={palette.subtle}
+              maxLength={30}
+              returnKeyType="done"
+              onSubmitEditing={() => void handleAddProfile()}
+              style={[styles.input, { flex: 1, backgroundColor: palette.surface, borderColor: `${palette.border}80`, color: palette.text }]}
+            />
+            <Pressable
+              style={({ pressed }: { pressed: boolean }) => [
+                styles.input,
+                { backgroundColor: `${accent.accent}20`, borderColor: `${accent.accent}40`, flexDirection: "row", alignItems: "center", gap: 6 },
+                (pressed || !newProfileName.trim()) && { opacity: 0.5 },
+              ]}
+              disabled={!newProfileName.trim()}
+              onPress={() => void handleAddProfile()}
+            >
+              <Ionicons name="person-add-outline" size={16} color={accent.accentBright} />
+              <Text style={{ color: accent.accentBright, fontWeight: "800" }}>{t.profiles.add}</Text>
+            </Pressable>
+          </View>
+        </Section>
+
         <Section title={t.settings.prefsTitle}>
           <View style={styles.cardItemRow}>
             <View style={styles.rowText}>
@@ -277,6 +383,19 @@ export const SettingsScreen: React.FC = () => {
         </Section>
 
         <Section title={t.settings.maintenanceTitle}>
+          <Pressable style={styles.cardItemRow} onPress={() => void handleExportList()}>
+            <View style={{ flex: 1, gap: 4 }}>
+              <Text style={[styles.label, { color: palette.text }]}>{t.settings.exportList}</Text>
+              <Text style={{ fontSize: 11, color: palette.muted }}>
+                {exportProgress?.total
+                  ? t.settings.exportListLoading.replace("{done}", String(exportProgress.done)).replace("{total}", String(exportProgress.total))
+                  : t.settings.exportListDescription}
+              </Text>
+            </View>
+            {isExporting
+              ? <ActivityIndicator size="small" color={accent.accentBright} />
+              : <Ionicons name="download-outline" size={18} color={accent.accentBright} />}
+          </Pressable>
           <Pressable style={styles.cardItemRow} onPress={handleResetDatabase}>
             <View style={{ flex: 1, gap: 4 }}>
               <Text style={[styles.label, { color: palette.text }]}>{t.settings.resetDatabase || "Réinitialiser la base de données"}</Text>
@@ -332,6 +451,23 @@ export const SettingsScreen: React.FC = () => {
         cancelText={t.common.cancel}
         icon="folder-open"
         variant="success"
+        palette={palette}
+        accent={accent.accent}
+      />
+
+      <ConfirmDialog
+        visible={!!profileToDelete}
+        onClose={() => setProfileToDelete(null)}
+        onConfirm={async () => {
+          if (profileToDelete) await removeProfile(profileToDelete.id);
+          setProfileToDelete(null);
+        }}
+        title={t.profiles.deleteTitle}
+        message={t.profiles.deleteMsg.replace("{name}", profileToDelete?.name ?? "")}
+        confirmText={t.common.delete}
+        cancelText={t.common.cancel}
+        icon="trash"
+        variant="danger"
         palette={palette}
         accent={accent.accent}
       />

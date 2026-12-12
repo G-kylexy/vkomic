@@ -30,12 +30,13 @@ interface DownloadCardProps {
   resume: (id: string) => void;
   cancel: (id: string) => void;
   retry: (id: string) => void;
+  remove: (id: string) => void;
   onLire: (item: DownloadItem) => void;
   onDossier: () => void;
 }
 
 const DownloadCard = React.memo<DownloadCardProps>(({
-  item, palette: p, accent: a, t, styles, pause, resume, cancel, retry, onLire, onDossier
+  item, palette: p, accent: a, t, styles, pause, resume, cancel, retry, remove, onLire, onDossier
 }) => {
   const getStatusChip = () => {
     switch (item.status) {
@@ -134,7 +135,14 @@ const DownloadCard = React.memo<DownloadCardProps>(({
         )}
         {item.status === 'error' && item.errorReason && (
           <Text style={styles.errorDetail}>
-            {item.errorReason === 'vkDeleted' ? t.downloads.errorVkDeleted : t.downloads.errorVkUnavailable}
+            {{
+              vkUnavailable: t.downloads.errorVkUnavailable,
+              vkDeleted: t.downloads.errorVkDeleted,
+              vkRefused: t.downloads.errorVkRefused,
+              vkRateLimited: t.downloads.errorVkRateLimited,
+              networkError: t.downloads.errorNetwork,
+              fsError: t.downloads.errorFileSystem,
+            }[item.errorReason]}
           </Text>
         )}
 
@@ -166,7 +174,7 @@ const DownloadCard = React.memo<DownloadCardProps>(({
             </View>
           ) : item.status === "completed" ? (
             <View style={styles.actionGroup}>
-              {item.extension?.toLowerCase() === 'pdf' && item.path ? (
+              {['pdf', 'cbz', 'cbr'].includes(item.extension?.toLowerCase() ?? '') && item.path ? (
                 <Pressable
                   style={[styles.openFileBtn, { backgroundColor: `${p.primaryBright}15`, borderColor: `${p.primaryBright}40` }]}
                   onPress={() => onLire(item)}
@@ -184,10 +192,21 @@ const DownloadCard = React.memo<DownloadCardProps>(({
               </Pressable>
             </View>
           ) : (item.status === "error" || item.status === "canceled") ? (
-            <Pressable style={styles.retryBtn} onPress={() => retry(item.id)}>
-              <Ionicons name="refresh" size={16} color={p.text} />
-              <Text style={[styles.retryText, { color: p.text }]}>{t.downloads.actionRetry}</Text>
-            </Pressable>
+            <View style={styles.actionGroup}>
+              <Pressable style={styles.retryBtn} onPress={() => retry(item.id)}>
+                <Ionicons name="refresh" size={16} color={p.text} />
+                <Text style={[styles.retryText, { color: p.text }]}>{t.downloads.actionRetry}</Text>
+              </Pressable>
+              <Pressable
+                style={[styles.retryBtn, { borderColor: `${p.danger}60` }]}
+                onPress={() => remove(item.id)}
+                accessibilityRole="button"
+                accessibilityLabel={t.downloads.swipeRemove}
+                hitSlop={6}
+              >
+                <Ionicons name="trash-outline" size={16} color={p.danger} />
+              </Pressable>
+            </View>
           ) : null}
         </View>
       </LinearGradient >
@@ -323,6 +342,7 @@ export const DownloadsScreen: React.FC = () => {
         resume={resumeDownload}
         cancel={cancelDownload}
         retry={retryDownload}
+        remove={handleSwipeDelete}
         onLire={handleLire}
         onDossier={() => handleDossier(item)}
       />
@@ -373,6 +393,7 @@ export const DownloadsScreen: React.FC = () => {
   const completedCount = downloads.filter((d) => d.status === "completed").length;
   const inProgressCount = downloads.filter((d) => ["downloading", "pending", "paused"].includes(d.status)).length;
   const totalCount = downloads.length;
+  const failedIds = downloads.filter((d) => d.status === "error").map((d) => d.id);
 
   const prevCountRef = useRef(downloads.length);
 
@@ -437,7 +458,7 @@ export const DownloadsScreen: React.FC = () => {
           <View style={styles.statDivider} />
           <View style={styles.statItem}>
             <Text style={styles.statValue}>{totalCount}</Text>
-            <Text style={styles.statLabel}>{t.nav.downloads}</Text>
+            <Text style={styles.statLabel}>{t.downloads.statusTotal}</Text>
           </View>
         </LinearGradient>
       </LinearGradient>
@@ -465,6 +486,15 @@ export const DownloadsScreen: React.FC = () => {
                   <Ionicons name="checkmark-circle" size={24} color={p.success} />
                   <Text style={styles.allCompletedText}>{t.downloads.allCompleted}</Text>
                 </View>
+              ) : failedIds.length > 0 ? (
+                <Pressable
+                  style={[styles.retryBtn, { alignSelf: "flex-end", marginBottom: spacing.md }]}
+                  onPress={() => failedIds.forEach((id) => void removeDownload(id))}
+                  accessibilityRole="button"
+                >
+                  <Ionicons name="trash-outline" size={16} color={p.danger} />
+                  <Text style={styles.retryText}>{t.downloads.removeFailed} ({failedIds.length})</Text>
+                </Pressable>
               ) : null
             }
             contentContainerStyle={styles.list}
