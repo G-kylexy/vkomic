@@ -28,11 +28,11 @@ jobs:
             target: x86_64-pc-windows-msvc
             name: win-x64-setup
             ext: .exe
-          - os: macos-14
+          - os: macos-15
             target: x86_64-apple-darwin
             name: mac-x64
             ext: .dmg
-          - os: macos-14
+          - os: macos-15
             target: aarch64-apple-darwin
             name: mac-arm64
             ext: .dmg
