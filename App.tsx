@@ -2,7 +2,7 @@ import React, { Suspense, useEffect, useState, useCallback, useRef } from "react
 import Sidebar from "./components/Sidebar";
 import TopBar from "./components/TopBar";
 import MainView from "./components/MainView";
-import { VkNode } from "./types";
+import { DownloadItem, VkNode } from "./types";
 import { TranslationProvider } from "./i18n";
 import { DEFAULT_DOWNLOAD_PATH, UI } from "./utils/constants";
 import { idbDel, idbGet, idbSet, migrateLocalStorageJsonToIdb } from "./utils/storage";
@@ -12,6 +12,7 @@ import { useAppUpdate } from "./hooks/useAppUpdate";
 import { useDownloads } from "./hooks/useDownloads";
 import { useVkConnection } from "./hooks/useVkConnection";
 import { tauriDeepLink, tauriSettings, tauriShell, tauriVk } from "./lib/tauri";
+import { createDocUrlRefresher } from "./lib/fresh-doc-url";
 import {
   clearPendingVkAuthorization,
   createVkAuthorizationUrl,
@@ -22,6 +23,8 @@ import {
 } from "./lib/vk-auth";
 
 const UpdateModal = React.lazy(() => import("./components/UpdateModal"));
+
+const refreshDocUrl = createDocUrlRefresher(tauriVk.fetchNodeContent);
 
 // Delay before retrying a failed VK ID refresh, so a rejected refresh token
 // does not hammer VK ID in a tight loop.
@@ -119,9 +122,24 @@ const App: React.FC = () => {
   const [syncedData, setSyncedData] = useState<VkNode[] | null>(null);
   const [syncedDataHydrated, setSyncedDataHydrated] = useState(false);
 
+  // Downloads read the latest token and catalog when they start, not at render time.
+  const vkTokenRef = useRef(vkToken);
+  vkTokenRef.current = vkToken;
+  const syncedDataRef = useRef(syncedData);
+  syncedDataRef.current = syncedData;
+  const resolveDownloadUrl = useCallback(
+    (download: DownloadItem, options?: { forceRefresh?: boolean }) =>
+      refreshDocUrl(vkTokenRef.current, syncedDataRef.current, download, options),
+    [],
+  );
+
   // --- CUSTOM HOOKS ---
   const update = useAppUpdate();
-  const downloads = useDownloads(downloadPath);
+  const downloads = useDownloads(
+    downloadPath,
+    resolveDownloadUrl,
+    isSettingsLoaded && syncedDataHydrated,
+  );
   const connection = useVkConnection(vkToken);
 
   // --- HANDLERS ---
@@ -342,6 +360,7 @@ const App: React.FC = () => {
               cancelDownload={downloads.cancelDownload}
               retryDownload={downloads.retryDownload}
               resetDownload={downloads.resetDownload}
+              removeDownloads={downloads.removeDownloads}
               clearDownloads={downloads.clearDownloads}
             />
           </div>

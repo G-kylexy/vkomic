@@ -1,4 +1,4 @@
-use crate::vk_parser::{extract_documents, parse_topic_body, VkNode};
+use crate::vk_parser::{extract_documents, merge_topic_children, parse_topic_body, VkNode};
 use anyhow::Result;
 use log::info;
 use reqwest::Client;
@@ -255,9 +255,8 @@ impl VkApi {
         let documents = extract_documents(&items);
         info!("Found {} documents", documents.len());
 
-        // 3. Combine children
-        let mut children = sub_topics;
-        children.extend(documents);
+        // 3. Combine children, replacing bare text doc links with signed attachments
+        let children = merge_topic_children(sub_topics, documents);
 
         // 4. Determine node type based on content
         let node_type = if children.iter().any(|c| c.node_type == "file") {
@@ -530,10 +529,9 @@ impl VkApi {
                                         }
 
                                         let exclude_tid = topic_id.as_deref();
-                                        let mut children =
-                                            parse_topic_body(&full_text, exclude_tid);
+                                        let parsed = parse_topic_body(&full_text, exclude_tid);
                                         let docs = extract_documents(preview_items);
-                                        children.extend(docs);
+                                        let children = merge_topic_children(parsed, docs);
 
                                         node.children = Some(children);
                                         node.is_loaded = Some(true);
@@ -577,9 +575,9 @@ impl VkApi {
                     .join("\n");
 
                 let exclude_tid = node.vk_topic_id.as_deref();
-                let mut children = parse_topic_body(&full_text, exclude_tid);
+                let parsed = parse_topic_body(&full_text, exclude_tid);
                 let docs = extract_documents(&items);
-                children.extend(docs);
+                let children = merge_topic_children(parsed, docs);
 
                 node.children = Some(children);
                 info!(

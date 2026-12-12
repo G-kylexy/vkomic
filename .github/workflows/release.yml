@@ -169,7 +169,9 @@ jobs:
               echo "No AppImage found for ${{ matrix.name }}" >&2
               exit 1
             fi
-            cp "$APPIMAGE" "final_assets/vkomic-${VERSION}-${{ matrix.name }}.AppImage"
+            # AppImage convention (and the AppImage catalog check): App-<ver>-<arch>.AppImage,
+            # without "linux" since every AppImage is for Linux.
+            cp "$APPIMAGE" "final_assets/vkomic-${VERSION}-x86_64.AppImage"
             [ -n "${DEB:-}" ] && cp "$DEB" "final_assets/vkomic-${VERSION}-${{ matrix.name }}.deb" || echo "::warning::no .deb staged"
             [ -n "${RPM:-}" ] && cp "$RPM" "final_assets/vkomic-${VERSION}-${{ matrix.name }}.rpm" || echo "::warning::no .rpm staged"
           else
@@ -380,29 +382,28 @@ jobs:
         with:
           name: ${{ github.ref_name }}
           body: |
-            Vkomic 1.5.1 : lecture case par case sur téléphone et téléchargements plus clairs.
+            Vkomic 1.5.2 : téléchargements plus fiables sur PC et Android, CBZ/CBR et profils sur Android.
 
             Téléchargements (PC et Android)
-            - Quand VK ne fournit pas un fichier, Vkomic le dit au lieu de rester bloqué : « temporairement indisponible sur VK » (panne de son stockage, fréquente sur les anciens fichiers) ou « n'est plus disponible ou a été supprimé sur VK ». Les fichiers suivants de la file partent sans attendre.
-            - PC : la page d'erreur de VK n'est plus enregistrée à la place du fichier. Elle donnait un faux PDF marqué « Téléchargé ».
-            - Android : un téléchargement en échec ne reste plus bloqué à 0 % en occupant une place dans la file.
-            - Les titres s'affichent correctement : « Alys & Vicky » au lieu de « Alys &amp; Vicky ».
-
-            Lecteur Android
-            - Nouveau mode case par case : chaque case s'affiche en plein écran, nette. Touchez les bords pour avancer, maintenez le doigt pour voir la page entière.
-            - Mode manga (droite à gauche) et barre pour aller directement à une page.
-            - Les albums s'ouvrent presque instantanément, même les gros : le fichier n'est plus recopié avant la lecture et les pages déjà vues ne sont plus recalculées.
-            - Le mode de lecture choisi est retenu et l'écran reste allumé pendant la lecture.
-            - Les barres du lecteur ne passent plus sous la barre d'état.
+            - Le lien VK est renouvelé juste avant chaque téléchargement : les liens expirés ne bloquent plus.
+            - Quand un téléchargement échoue, Vkomic affiche la raison : refus de VK, limite de VK, connexion ou enregistrement.
+            - Les téléchargements échoués ou annulés peuvent être retirés de la liste, un par un ou tous d'un coup.
+            - Mettre en pause puis reprendre rapidement ne bloque plus le téléchargement.
+            - VK refuse encore certains fichiers : Vkomic l'indique, mais ne peut pas les récupérer.
 
             Application Android
-            - Application plus légère : 29 Mo au lieu de 34 Mo.
-            - Navigation plus fluide dans les gros dossiers et pendant les téléchargements.
-            - Interface entièrement traduite en anglais et en russe.
+            - Les BD au format CBZ et CBR s'ouvrent dans le lecteur, avec leur couverture.
+            - Profils : chacun garde sa propre progression de lecture. Un album peut être marqué comme lu.
+            - Séries triées de A à Z, par popularité ou par date.
+            - La liste de la bibliothèque s'exporte dans un fichier texte.
+            - Le catalogue s'actualise en arrière-plan, au plus tôt 6 heures après la dernière synchronisation complète.
+            - Annuler un téléchargement en pause supprime le fichier incomplet.
 
             PC
-            - Textes de l'interface revus et traduction anglaise complétée.
-            - Messages de connexion VK plus clairs.
+            - Deux téléchargements à la fois au maximum, les autres attendent leur tour.
+            - Les noms de fichiers trop longs pour Windows sont raccourcis.
+            - Les documents des publications repartagées sont mieux retrouvés.
+            - Linux : l'AppImage est corrigée (icône et Wayland) et s'appelle maintenant vkomic-1.5.2-x86_64.AppImage.
           files: final_assets/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

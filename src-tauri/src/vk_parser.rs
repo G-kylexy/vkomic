@@ -43,8 +43,8 @@ lazy_static! {
     static ref RE_BOARD_URL: Regex = Regex::new(r"https?://(?:[a-z0-9]+\.)?vk\.(?:com|ru)/board(\d+)\?[^\s\]]*(?:topic-|topic_id=|tid=)(?:-?\d+_)?(\d+)").unwrap();
     // Inverted format: https://vk.ru/topic-XXX|Titre] - BBCode malformed
     static ref RE_URL_INVERTED: Regex = Regex::new(r"https?://(?:[a-z0-9]+\.)?vk\.(?:com|ru)/topic-(\d+)_(\d+)\|([^\]]+)\]").unwrap();
-    // Support documents in text: https://vk.ru/doc-123_456
-    static ref RE_DOC_URL: Regex = Regex::new(r"https?://(?:[a-z0-9]+\.)?vk\.(?:com|ru)/doc(-?\d+)_(\d+)").unwrap();
+    // Support documents in text: https://vk.ru/doc-123_456 (optionally with ?hash=...&dl=...)
+    static ref RE_DOC_URL: Regex = Regex::new(r#"https?://(?:[a-z0-9]+\.)?vk\.(?:com|ru)/doc(-?\d+)_(\d+)(?:\?([^\s\]\)"'<>]+))?"#).unwrap();
 }
 
 /// VK API text fields are HTML-escaped: "Alys &amp; Vicky".
@@ -121,7 +121,10 @@ pub fn parse_topic_body(text: &str, exclude_topic_id: Option<&str>) -> Vec<VkNod
 
         if title.len() < 200 {
             if let Some(existing) = nodes.iter_mut().find(|n| n.id == unique_id) {
-                if !existing.title.contains(&title) {
+                if !title.starts_with("Topic ")
+                    && !existing.title.contains(&title)
+                    && existing.title.len() + title.len() + 3 < 200
+                {
                     existing.title = format!("{} - {}", existing.title, title);
                 }
             } else {
@@ -172,7 +175,10 @@ pub fn parse_topic_body(text: &str, exclude_topic_id: Option<&str>) -> Vec<VkNod
 
         if title.len() < 200 {
             if let Some(existing) = nodes.iter_mut().find(|n| n.id == unique_id) {
-                if !existing.title.contains(&title) {
+                if !title.starts_with("Topic ")
+                    && !existing.title.contains(&title)
+                    && existing.title.len() + title.len() + 3 < 200
+                {
                     existing.title = format!("{} - {}", existing.title, title);
                 }
             } else {
@@ -357,16 +363,27 @@ pub fn parse_topic_body(text: &str, exclude_topic_id: Option<&str>) -> Vec<VkNod
             }
         }
 
-        // 3c. Documents in text (keep for compatibility but avoid duplicates with extract_documents)
-        // Only parse if the document is not also in attachments (will be filtered by seen_ids)
+        // 3c. Documents in text (deduplicated against attachment docs in merge_topic_children)
         for caps in RE_DOC_URL.captures_iter(line) {
             let owner_id = &caps[1];
             let doc_id = &caps[2];
+            let raw_query = caps.get(3).map(|m| decode_html_entities(m.as_str()));
 
             let unique_id = format!("doc_{}_{}", owner_id, doc_id);
             if seen_ids.contains(&unique_id) {
                 continue;
             }
+
+            // Preserve signed query parameters (?hash=...&dl=...) when present in the post text.
+            let doc_url = match raw_query {
+                Some(ref q)
+                    if !q.is_empty()
+                        && (q.contains("hash=") || q.contains("dl=")) =>
+                {
+                    format!("https://vk.ru/doc{}_{}?{}", owner_id, doc_id, q)
+                }
+                _ => format!("https://vk.ru/doc{}_{}", owner_id, doc_id),
+            };
 
             // Find URL position for title extraction
             let url_match = caps.get(0).unwrap();
@@ -415,7 +432,7 @@ pub fn parse_topic_body(text: &str, exclude_topic_id: Option<&str>) -> Vec<VkNod
                 id: unique_id,
                 title,
                 node_type: "file".to_string(),
-                url: Some(format!("https://vk.ru/doc{}_{}", owner_id, doc_id)),
+                url: Some(doc_url),
                 extension: Some("FILE".to_string()),
                 vk_owner_id: Some(owner_id.to_string()),
                 vk_doc_id: Some(doc_id.to_string()),
@@ -434,26 +451,47 @@ pub fn parse_topic_body(text: &str, exclude_topic_id: Option<&str>) -> Vec<VkNod
     nodes
 }
 
-/// Extract documents (PDF, CBZ, CBR, ZIP...) from VK comment attachments
-pub fn extract_documents(items: &[serde_json::Value]) -> Vec<VkNode> {
-    let mut nodes = Vec::new();
-    let mut seen_urls = std::collections::HashSet::new();
+fn normalize_vk_doc_url(url: &str) -> String {
+    let trimmed = url.trim();
+    if let Some(rest) = trimmed.strip_prefix("http://") {
+        let host = rest.split('/').next().unwrap_or("").to_ascii_lowercase();
+        if host == "vk.com"
+            || host == "vk.ru"
+            || host.ends_with(".vk.com")
+            || host.ends_with(".vk.ru")
+            || host.ends_with(".userapi.com")
+        {
+            return format!("https://{rest}");
+        }
+    }
+    trimmed.to_string()
+}
 
-    for item in items {
-        if let Some(attachments) = item.get("attachments").and_then(|a| a.as_array()) {
-            for att in attachments {
-                if att.get("type").and_then(|t| t.as_str()) != Some("doc") {
-                    continue;
-                }
-
+fn collect_documents_from_attachments(
+    attachments: &[serde_json::Value],
+    nodes: &mut Vec<VkNode>,
+    seen_keys: &mut std::collections::HashSet<String>,
+) {
+    for att in attachments {
+        match att.get("type").and_then(|t| t.as_str()) {
+            Some("doc") => {
                 if let Some(doc) = att.get("doc") {
-                    let url = doc.get("url").and_then(|u| u.as_str()).unwrap_or("");
-                    if url.is_empty() || seen_urls.contains(url) {
+                    let raw_url = doc.get("url").and_then(|u| u.as_str()).unwrap_or("");
+                    if raw_url.is_empty() {
                         continue;
                     }
-                    seen_urls.insert(url.to_string());
-
+                    let url = normalize_vk_doc_url(raw_url);
                     let doc_id = doc.get("id").and_then(|i| i.as_u64()).unwrap_or(0);
+                    let owner_id = doc.get("owner_id").and_then(|o| o.as_i64());
+
+                    let dedup_key = match (owner_id, doc_id) {
+                        (Some(owner), id) if id > 0 => format!("{owner}_{id}"),
+                        _ => url.clone(),
+                    };
+                    if !seen_keys.insert(dedup_key) {
+                        continue;
+                    }
+
                     let title = doc
                         .get("title")
                         .and_then(|t| t.as_str())
@@ -463,14 +501,13 @@ pub fn extract_documents(items: &[serde_json::Value]) -> Vec<VkNode> {
                         .and_then(|e| e.as_str())
                         .map(|e| e.to_uppercase());
                     let size = doc.get("size").and_then(|s| s.as_u64());
-                    let owner_id = doc.get("owner_id").and_then(|o| o.as_i64());
                     let access_key = doc.get("access_key").and_then(|a| a.as_str());
 
                     nodes.push(VkNode {
                         id: format!("doc_{}", doc_id),
                         title: decode_html_entities(title),
                         node_type: "file".to_string(),
-                        url: Some(url.to_string()),
+                        url: Some(url),
                         extension: ext,
                         size_bytes: size,
                         vk_owner_id: owner_id.map(|o| o.to_string()),
@@ -485,15 +522,74 @@ pub fn extract_documents(items: &[serde_json::Value]) -> Vec<VkNode> {
                     });
                 }
             }
+            Some("wall") => {
+                if let Some(wall) = att.get("wall") {
+                    if let Some(wall_atts) = wall.get("attachments").and_then(|a| a.as_array()) {
+                        collect_documents_from_attachments(wall_atts, nodes, seen_keys);
+                    }
+                    if let Some(history) = wall.get("copy_history").and_then(|h| h.as_array()) {
+                        for repost in history {
+                            if let Some(repost_atts) =
+                                repost.get("attachments").and_then(|a| a.as_array())
+                            {
+                                collect_documents_from_attachments(repost_atts, nodes, seen_keys);
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Extract documents (PDF, CBZ, CBR, ZIP...) from VK comment attachments,
+/// including documents inside reposted wall attachments.
+pub fn extract_documents(items: &[serde_json::Value]) -> Vec<VkNode> {
+    let mut nodes = Vec::new();
+    let mut seen_keys = std::collections::HashSet::new();
+
+    for item in items {
+        if let Some(attachments) = item.get("attachments").and_then(|a| a.as_array()) {
+            collect_documents_from_attachments(attachments, &mut nodes, &mut seen_keys);
         }
     }
 
     nodes
 }
 
+/// Combine sub-topics/text links with attachment documents, dropping bare
+/// text `vk.ru/doc…` links whenever the same document exists as a signed
+/// attachment (bare links return an HTML page instead of the file).
+pub fn merge_topic_children(parsed: Vec<VkNode>, documents: Vec<VkNode>) -> Vec<VkNode> {
+    let attachment_keys: std::collections::HashSet<(String, String)> = documents
+        .iter()
+        .filter_map(|doc| Some((doc.vk_owner_id.clone()?, doc.vk_doc_id.clone()?)))
+        .collect();
+
+    let mut children: Vec<VkNode> = parsed
+        .into_iter()
+        .filter(|node| {
+            if node.node_type != "file" {
+                return true;
+            }
+            match (&node.vk_owner_id, &node.vk_doc_id) {
+                (Some(owner), Some(doc_id)) => {
+                    !attachment_keys.contains(&(owner.clone(), doc_id.clone()))
+                }
+                _ => true,
+            }
+        })
+        .collect();
+    children.extend(documents);
+    children
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{decode_html_entities, extract_documents, parse_topic_body};
+    use super::{
+        decode_html_entities, extract_documents, merge_topic_children, parse_topic_body,
+    };
 
     #[test]
     fn decodes_html_entities_in_vk_text() {
@@ -532,5 +628,62 @@ mod tests {
             nodes[0].url.as_deref(),
             Some("https://vk.ru/topic-203785966_47386771")
         );
+    }
+
+    #[test]
+    fn deduplicates_bare_doc_text_links_against_attachments_and_extracts_wall_docs() {
+        let items = vec![
+            serde_json::json!({
+                "text": "Tome 1 https://vk.com/doc-203785966_42\nTome 2 https://vk.ru/doc-203785966_99?hash=abc&amp;dl=xyz",
+                "attachments": [
+                    {
+                        "type": "doc",
+                        "doc": {
+                            "id": 42,
+                            "owner_id": -203785966,
+                            "title": "Tome 1.cbz",
+                            "ext": "cbz",
+                            "url": "http://vk.ru/doc-203785966_42?hash=real&dl=sig"
+                        }
+                    },
+                    {
+                        "type": "wall",
+                        "wall": {
+                            "attachments": [{
+                                "type": "doc",
+                                "doc": {
+                                    "id": 77,
+                                    "owner_id": -203785966,
+                                    "title": "Tome 3.pdf",
+                                    "ext": "pdf",
+                                    "url": "https://vk.ru/doc-203785966_77?hash=w&dl=s"
+                                }
+                            }]
+                        }
+                    }
+                ]
+            }),
+        ];
+
+        let parsed = parse_topic_body(items[0]["text"].as_str().unwrap(), None);
+        let docs = extract_documents(&items);
+        let merged = merge_topic_children(parsed, docs);
+
+        assert_eq!(merged.len(), 3);
+        // Bare doc 42 from text was replaced by the signed attachment (upgraded to https).
+        let doc42 = merged.iter().find(|n| n.vk_doc_id.as_deref() == Some("42")).unwrap();
+        assert_eq!(doc42.id, "doc_42");
+        assert_eq!(
+            doc42.url.as_deref(),
+            Some("https://vk.ru/doc-203785966_42?hash=real&dl=sig")
+        );
+        // Signed query string on text-only doc 99 was preserved and HTML-decoded.
+        let doc99 = merged.iter().find(|n| n.vk_doc_id.as_deref() == Some("99")).unwrap();
+        assert_eq!(
+            doc99.url.as_deref(),
+            Some("https://vk.ru/doc-203785966_99?hash=abc&dl=xyz")
+        );
+        // Wall-nested attachment doc 77 was extracted.
+        assert!(merged.iter().any(|n| n.vk_doc_id.as_deref() == Some("77")));
     }
 }
