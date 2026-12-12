@@ -22,6 +22,16 @@ Rendez-vous sur la dernière release : https://github.com/G-kylexy/vkomic/releas
 - Android : téléchargez le `.apk`, ouvrez-le et autorisez l'installation depuis les sources inconnues.
 
 
+## Application Android
+
+- Lecteur intégré pour les PDF, CBZ et CBR : page par page, en continu, en mode manga ou case par case.
+- Couvertures des séries et des albums, avec un dossier par BD téléchargée.
+- Séries triées de A à Z, par popularité ou par date.
+- Profils : chacun garde sa propre progression de lecture et ses albums lus.
+- Export de la liste du catalogue dans un fichier texte.
+
+Le code de l'application Android est sur la branche [`mobile`](https://github.com/G-kylexy/vkomic/tree/mobile).
+
 ## Construire depuis les sources 
 
 **Prérequis :** Node.js, npm, Rust
