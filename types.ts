@@ -64,12 +64,22 @@ export interface DownloadItem {
   totalBytes?: number;
   speed?: string;
   url?: string;
+  vkGroupId?: string;
+  vkTopicId?: string;
   vkOwnerId?: string;
   vkDocId?: string;
   vkAccessKey?: string;
   path?: string; // Local save path
   extension?: string;
   subFolder?: string;
-  // VK refused the file: storage error (HTTP 5xx) or "file unavailable or deleted" page.
-  errorReason?: "vkUnavailable" | "vkDeleted";
+  // Why a failed download stopped.
+  errorReason?:
+    | "vkUnavailable"
+    | "vkDeleted"
+    | "vkRateLimited"
+    | "vkLinkExpired"
+    | "networkError"
+    | "fsError"
+    | "httpError";
+  errorDetail?: string;
 }

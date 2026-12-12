@@ -22,6 +22,7 @@ import {
 } from "./Icons";
 import { useTranslation, Translations } from "../i18n";
 import { VkNode, VkConnectionStatus, DownloadItem } from "../types";
+import type { DownloadTopicContext } from "../hooks/useDownloads";
 import {
   fetchRootIndex,
   fetchNodeContent,
@@ -351,7 +352,7 @@ interface BrowserViewProps {
   searchQuery: string;
   setSearchQuery: (q: string) => void;
   onVkStatusChange: React.Dispatch<React.SetStateAction<VkConnectionStatus>>;
-  addDownload: (node: VkNode, subFolder?: string) => void;
+  addDownload: (node: VkNode, subFolder?: string, topicContext?: DownloadTopicContext) => void;
   downloads: DownloadItem[];
   pauseDownload: (id: string) => void;
   resumeDownload: (id: string) => void;
@@ -560,7 +561,10 @@ const BrowserView: React.FC<BrowserViewProps> = ({
     async (node: VkNode) => {
       // Pour les fichiers, on lance le téléchargement SANS toucher à la recherche
       if (node.type === "file" && node.url) {
-        addDownload(node);
+        const topicContext = !isSearching && currentFolder
+          ? { vkGroupId: currentFolder.vkGroupId, vkTopicId: currentFolder.vkTopicId }
+          : undefined;
+        addDownload(node, undefined, topicContext);
         return;
       }
 
@@ -607,14 +611,32 @@ const BrowserView: React.FC<BrowserViewProps> = ({
           let finalNode = { ...updatedNode, title: node.title };
 
           if (node.structureOnly && node.children && node.children.length > 0) {
-            const existingChildIds = new Set(node.children.map((c) => c.id));
-            const newChildren = (updatedNode.children || []).filter(
-              (c) => !existingChildIds.has(c.id),
+            // Keep pre-expanded subfolder children from Full Sync, but always
+            // replace file entries with the freshly fetched signed VK URLs.
+            const existingFoldersById = new Map(
+              node.children
+                .filter((c) => c.type !== "file")
+                .map((c) => [c.id, c]),
             );
-            // On garde les enfants existants (structure) et on ajoute les nouveaux (documents principalement)
+            const mergedChildren: VkNode[] = [];
+            const seenIds = new Set<string>();
+            for (const fresh of updatedNode.children || []) {
+              seenIds.add(fresh.id);
+              if (fresh.type !== "file" && existingFoldersById.has(fresh.id)) {
+                mergedChildren.push(existingFoldersById.get(fresh.id)!);
+              } else {
+                mergedChildren.push(fresh);
+              }
+            }
+            for (const existing of node.children) {
+              if (existing.type !== "file" && !seenIds.has(existing.id)) {
+                mergedChildren.push(existing);
+              }
+            }
             finalNode = {
               ...updatedNode,
-              children: [...node.children, ...newChildren],
+              title: node.title,
+              children: mergedChildren,
               structureOnly: false, // Maintenant on a le contenu complet
             };
           }
@@ -649,7 +671,7 @@ const BrowserView: React.FC<BrowserViewProps> = ({
         }
       }
     },
-    [addDownload, isSearching, setSearchQuery, syncedData, setSyncedData, vkToken, t],
+    [addDownload, currentFolder, isSearching, setSearchQuery, syncedData, setSyncedData, vkToken, t],
   );
 
   const navigateUp = React.useCallback((index?: number) => {
@@ -690,13 +712,16 @@ const BrowserView: React.FC<BrowserViewProps> = ({
       activeDownloadsInView.forEach((node) => cancelDownload(node.id));
     } else {
       // Si on est dans un dossier, on utilise son titre comme nom de sous-dossier
-      const subFolder = currentFolder
+      const subFolder = !isSearching && currentFolder
         ? getDisplayTitle(currentFolder, language)
+        : undefined;
+      const topicContext = !isSearching && currentFolder
+        ? { vkGroupId: currentFolder.vkGroupId, vkTopicId: currentFolder.vkTopicId }
         : undefined;
 
       fileNodes.forEach((node) => {
         const d = downloadsById.get(node.id);
-        if (!d || d.status !== "completed") addDownload(node, subFolder);
+        if (!d || d.status !== "completed") addDownload(node, subFolder, topicContext);
       });
     }
   };

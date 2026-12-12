@@ -48,8 +48,12 @@ WORKDIR="$(mktemp -d)"
 cleanup() { rm -rf "$WORKDIR"; }
 trap cleanup EXIT
 
+# Une AppImage s'exécute directement : `bash fichier.AppImage` échouait
+# ("cannot execute binary file") et la CI publiait l'AppImage non patchée.
+APPIMAGE_ABS="$(readlink -f "$APPIMAGE")"
+chmod +x "$APPIMAGE_ABS"
 echo "[patch-appimage] extracting $APPIMAGE"
-(cd "$WORKDIR" && bash "$OLDPWD/$APPIMAGE" --appimage-extract >/dev/null)
+(cd "$WORKDIR" && "$APPIMAGE_ABS" --appimage-extract >/dev/null)
 APPDIR="$WORKDIR/squashfs-root"
 
 mkdir -p "$APPDIR/usr/share/vkomic"
@@ -75,10 +79,35 @@ else
   echo "[patch-appimage] AppRun has no shebang, skipping AppRun patch (hook still shipped)" >&2
 fi
 
-# Repack en conservant le nom d'origine (le staging CI renomme ensuite en vkomic-<ver>-linux-x64.AppImage).
+# .DirIcon : le bundler Tauri en fait un lien vers un chemin absolu de la machine
+# de build (/home/runner/.../vkomic.AppDir/vkomic.png), cassé partout ailleurs.
+# Le catalogue AppImage refuse alors l'AppImage (".DirIcon is missing").
+# On le fait pointer vers l'icône contenue dans l'AppImage.
+DESKTOP_ICON="$(sed -n 's/^Icon=//p' "$APPDIR"/*.desktop 2>/dev/null | head -n 1 || true)"
+DIRICON_TARGET=""
+for candidate in vkomic.png "${DESKTOP_ICON:+$DESKTOP_ICON.png}"; do
+  if [ -n "$candidate" ] && [ -f "$APPDIR/$candidate" ]; then
+    DIRICON_TARGET="$candidate"
+    break
+  fi
+done
+if [ -n "$DIRICON_TARGET" ]; then
+  ln -sfn "$DIRICON_TARGET" "$APPDIR/.DirIcon"
+  echo "[patch-appimage] .DirIcon -> $DIRICON_TARGET"
+else
+  echo "[patch-appimage] no icon found for .DirIcon, left as is" >&2
+fi
+
+# Repack en conservant le nom d'origine (le staging CI renomme ensuite en vkomic-<ver>-x86_64.AppImage).
 PATCHED="${APPIMAGE%.AppImage}-patched.AppImage"
 echo "[patch-appimage] repacking -> $PATCHED"
-ARCH=x86_64 "$APPIMAGETOOL" "$APPDIR" "$PATCHED" >/dev/null
+# L'extraction laisse des dossiers en 0700 : appimagetool refuse alors de
+# réemballer. Lecture pour tous, exécution là où elle existe déjà.
+chmod -R a+rX "$APPDIR"
+
+# appimagetool est lui-même une AppImage : sans FUSE sur la machine de build, il
+# doit s'extraire pour tourner.
+APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64 "$APPIMAGETOOL" "$APPDIR" "$PATCHED" >/dev/null
 chmod +x "$PATCHED"
 mv -f "$PATCHED" "$APPIMAGE"
 echo "[patch-appimage] done: $APPIMAGE"

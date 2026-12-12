@@ -5,6 +5,7 @@ const SettingsView = React.lazy(() => import("./SettingsView"));
 const DownloadsView = React.lazy(() => import("./DownloadsView"));
 const LibraryView = React.lazy(() => import("./LibraryView"));
 import { VkNode, VkConnectionStatus, DownloadItem } from "../types";
+import type { DownloadTopicContext } from "../hooks/useDownloads";
 import { useTranslation } from "../i18n";
 
 interface MainViewProps {
@@ -30,12 +31,13 @@ interface MainViewProps {
   setDownloadPath: (path: string) => void;
   onVkStatusChange: (status: VkConnectionStatus) => void;
   downloads: DownloadItem[];
-  addDownload: (node: VkNode, subFolder?: string) => void;
+  addDownload: (node: VkNode, subFolder?: string, topicContext?: DownloadTopicContext) => void;
   pauseDownload: (id: string) => void;
   resumeDownload: (id: string) => void;
   cancelDownload: (id: string) => void;
   retryDownload: (id: string) => void;
   resetDownload: (id: string) => void;
+  removeDownloads: (ids: string[]) => void;
   clearDownloads: () => void;
 }
 
@@ -70,6 +72,7 @@ const MainView: React.FC<MainViewProps> = ({
   cancelDownload,
   retryDownload,
   resetDownload,
+  removeDownloads,
   clearDownloads,
 }) => {
   const { t } = useTranslation();
@@ -122,6 +125,7 @@ const MainView: React.FC<MainViewProps> = ({
                   retryDownload={retryDownload}
                   resetDownload={resetDownload}
                   downloadPath={downloadPath}
+                  removeDownloads={removeDownloads}
                   clearDownloads={clearDownloads}
                   syncedData={syncedData}
                 />

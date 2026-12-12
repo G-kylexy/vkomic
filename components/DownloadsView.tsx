@@ -25,27 +25,41 @@ interface DownloadsViewProps {
   resetDownload: (id: string) => void;
   syncedData: VkNode[] | null;
   downloadPath?: string;
+  removeDownloads: (ids: string[]) => void;
   clearDownloads: () => void;
 }
 
 // Nombre d'items chargés initialement et à chaque scroll
 const ITEMS_PER_BATCH = 50;
 
-// Why a failed download stopped: VK refusing the file, or the message the hook stored.
-const errorDetail = (d: DownloadItem, t: Translations) =>
-  d.errorReason === "vkUnavailable"
-    ? t.downloads.errorVkUnavailable
-    : d.errorReason === "vkDeleted"
-      ? t.downloads.errorVkDeleted
-      : !d.speed || d.speed === "0 MB/s" || d.speed === "Erreur" || d.speed === "Error"
-        ? ""
-        : d.speed === "Interrompu"
-          ? t.downloads.errorInterrupted
-          : d.speed === "Dossier non configuré"
-            ? t.downloads.errorNoFolder
-            : d.speed === "Erreur de réinitialisation"
-              ? t.downloads.errorReset
-              : d.speed;
+// Why a failed download stopped: VK refusing the file, network/disk error, or the message stored by the hook.
+const errorDetail = (d: DownloadItem, t: Translations) => {
+  switch (d.errorReason) {
+    case "vkUnavailable":
+      return t.downloads.errorVkUnavailable;
+    case "vkDeleted":
+      return t.downloads.errorVkDeleted;
+    case "vkRateLimited":
+      return t.downloads.errorVkRateLimited;
+    case "vkLinkExpired":
+      return t.downloads.errorVkLinkExpired;
+    case "networkError":
+      return t.downloads.errorNetwork;
+    case "fsError":
+      return t.downloads.errorFileSystem;
+    case "httpError":
+      return t.downloads.errorHttp;
+    default:
+      break;
+  }
+  if (!d.speed || d.speed === "0 MB/s" || d.speed === "Erreur" || d.speed === "Error") {
+    return d.errorDetail || "";
+  }
+  if (d.speed === "Interrompu") return t.downloads.errorInterrupted;
+  if (d.speed === "Dossier non configuré") return t.downloads.errorNoFolder;
+  if (d.speed === "Erreur de réinitialisation") return t.downloads.errorReset;
+  return d.speed;
+};
 
 interface RowProps {
   d: DownloadItem;
@@ -55,6 +69,7 @@ interface RowProps {
   cancelDownload: (id: string) => void;
   retryDownload: (id: string) => void;
   resetDownload: (id: string) => void;
+  removeDownloads: (ids: string[]) => void;
   openFolder: (path?: string) => void;
 }
 
@@ -66,6 +81,7 @@ const DownloadRow = React.memo(({
   cancelDownload,
   retryDownload,
   resetDownload,
+  removeDownloads,
   openFolder
 }: RowProps) => {
   const isCompleted = d.status === "completed";
@@ -110,7 +126,9 @@ const DownloadRow = React.memo(({
               {t.downloads.statusError}
             </div>
             {errorDetail(d, t) && (
-              <div className="mt-1 text-xs text-slate-400 max-w-xs">{errorDetail(d, t)}</div>
+              <div className="mt-1 text-xs text-slate-400 max-w-xs" title={d.errorDetail || undefined}>
+                {errorDetail(d, t)}
+              </div>
             )}
           </div>
         ) : (
@@ -141,14 +159,24 @@ const DownloadRow = React.memo(({
       <td className="py-4 px-6 border-b border-slate-800/50 text-right">
         <div className="flex items-center justify-end gap-2 opacity-60 group-hover:opacity-100 transition-opacity">
           {isCanceled || isError ? (
-            <button
-              onClick={() => retryDownload(d.id)}
-              className="px-2 py-1.5 bg-slate-800 hover:bg-slate-700 rounded text-slate-300 flex items-center gap-2 text-xs font-bold transition-colors"
-              title={isError ? t.downloads.retry : t.downloads.redownload}
-            >
-              <RefreshCw size={14} />
-              <span className="hidden lg:inline">{isError ? t.downloads.retry : t.downloads.redownload}</span>
-            </button>
+            <>
+              <button
+                onClick={() => retryDownload(d.id)}
+                className="px-2 py-1.5 bg-slate-800 hover:bg-slate-700 rounded text-slate-300 flex items-center gap-2 text-xs font-bold transition-colors"
+                title={isError ? t.downloads.retry : t.downloads.redownload}
+              >
+                <RefreshCw size={14} />
+                <span className="hidden lg:inline">{isError ? t.downloads.retry : t.downloads.redownload}</span>
+              </button>
+              <button
+                onClick={() => removeDownloads([d.id])}
+                className="p-1.5 hover:bg-rose-900/30 rounded text-rose-400"
+                title={t.tooltips.removeFromList}
+                aria-label={t.tooltips.removeFromList}
+              >
+                <Trash2 size={16} />
+              </button>
+            </>
           ) : !isCompleted ? (
             <>
               {isPaused ? (
@@ -186,6 +214,7 @@ const DownloadCard = React.memo(({
   cancelDownload,
   retryDownload,
   resetDownload,
+  removeDownloads,
   openFolder
 }: RowProps) => {
   const isCompleted = d.status === "completed";
@@ -237,7 +266,9 @@ const DownloadCard = React.memo(({
       </div>
 
       {isError && errorDetail(d, t) && (
-        <div className="mt-2 text-xs text-rose-300">{errorDetail(d, t)}</div>
+        <div className="mt-2 text-xs text-rose-300" title={d.errorDetail || undefined}>
+          {errorDetail(d, t)}
+        </div>
       )}
 
       {showProgress && (
@@ -251,10 +282,16 @@ const DownloadCard = React.memo(({
 
       <div className="mt-3 flex flex-wrap gap-2">
         {isCanceled || isError ? (
-          <button onClick={() => retryDownload(d.id)} className="flex-1 min-w-[140px] px-3 py-2 rounded-lg bg-slate-800 text-slate-200 border border-slate-700/50 text-sm font-semibold flex items-center justify-center gap-2">
-            <RefreshCw size={14} />
-            <span>{isError ? t.downloads.retry : t.downloads.redownload}</span>
-          </button>
+          <>
+            <button onClick={() => retryDownload(d.id)} className="flex-1 min-w-[140px] px-3 py-2 rounded-lg bg-slate-800 text-slate-200 border border-slate-700/50 text-sm font-semibold flex items-center justify-center gap-2">
+              <RefreshCw size={14} />
+              <span>{isError ? t.downloads.retry : t.downloads.redownload}</span>
+            </button>
+            <button onClick={() => removeDownloads([d.id])} className="flex-1 min-w-[140px] px-3 py-2 rounded-lg bg-rose-900/40 text-rose-300 border border-rose-900/60 text-sm font-semibold flex items-center justify-center gap-2">
+              <Trash2 size={14} />
+              <span>{t.tooltips.removeFromList}</span>
+            </button>
+          </>
         ) : !isCompleted ? (
           <>
             <button onClick={() => isPaused ? resumeDownload(d.id) : pauseDownload(d.id)} className="flex-1 min-w-[120px] px-3 py-2 rounded-lg bg-slate-800 text-slate-200 border border-slate-700/50 text-sm font-semibold flex items-center justify-center gap-2">
@@ -290,6 +327,7 @@ const DownloadsView: React.FC<DownloadsViewProps> = ({
   resetDownload,
   syncedData,
   downloadPath,
+  removeDownloads,
   clearDownloads,
 }) => {
   const { t } = useTranslation();
@@ -319,6 +357,11 @@ const DownloadsView: React.FC<DownloadsViewProps> = ({
     ).length;
     return { downloaded, inProgress };
   }, [downloads]);
+
+  const failedIds = useMemo(
+    () => downloads.filter((d) => d.status === "error").map((d) => d.id),
+    [downloads],
+  );
 
   // Pré-calcul des données triées avec valeurs formatées (évite les recalculs dans le render)
   const sortedDownloads = useMemo((): DownloadItem[] => {
@@ -441,14 +484,25 @@ const DownloadsView: React.FC<DownloadsViewProps> = ({
               <h2 className="text-2xl font-bold text-white tracking-tight">{t.downloads.title}</h2>
             </div>
             {downloads.length > 0 && (
-              <button
-                onClick={clearDownloads}
-                className="flex items-center gap-2 px-4 py-2 bg-rose-900/20 hover:bg-rose-900/40 text-rose-400 rounded-lg transition-colors text-sm font-medium"
-                title={t.tooltips.clean}
-              >
-                <Trash2 size={18} />
-                <span>{t.tooltips.clean}</span>
-              </button>
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                {failedIds.length > 0 && (
+                  <button
+                    onClick={() => removeDownloads(failedIds)}
+                    className="flex items-center gap-2 px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg transition-colors text-sm font-medium"
+                  >
+                    <X size={18} />
+                    <span>{t.downloads.removeFailed} ({failedIds.length})</span>
+                  </button>
+                )}
+                <button
+                  onClick={clearDownloads}
+                  className="flex items-center gap-2 px-4 py-2 bg-rose-900/20 hover:bg-rose-900/40 text-rose-400 rounded-lg transition-colors text-sm font-medium"
+                  title={t.tooltips.clean}
+                >
+                  <Trash2 size={18} />
+                  <span>{t.tooltips.clean}</span>
+                </button>
+              </div>
             )}
           </div>
 
@@ -497,6 +551,7 @@ const DownloadsView: React.FC<DownloadsViewProps> = ({
                           cancelDownload={cancelDownload}
                           retryDownload={retryDownload}
                           resetDownload={resetDownload}
+                          removeDownloads={removeDownloads}
                           openFolder={openFolder}
                         />
                       ))}
@@ -516,6 +571,7 @@ const DownloadsView: React.FC<DownloadsViewProps> = ({
                       cancelDownload={cancelDownload}
                       retryDownload={retryDownload}
                       resetDownload={resetDownload}
+                      removeDownloads={removeDownloads}
                       openFolder={openFolder}
                     />
                   ))}

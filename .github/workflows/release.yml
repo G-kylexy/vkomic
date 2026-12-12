@@ -169,7 +169,9 @@ jobs:
               echo "No AppImage found for ${{ matrix.name }}" >&2
               exit 1
             fi
-            cp "$APPIMAGE" "final_assets/vkomic-${VERSION}-${{ matrix.name }}.AppImage"
+            # AppImage convention (and the AppImage catalog check): App-<ver>-<arch>.AppImage,
+            # without "linux" since every AppImage is for Linux.
+            cp "$APPIMAGE" "final_assets/vkomic-${VERSION}-x86_64.AppImage"
             [ -n "${DEB:-}" ] && cp "$DEB" "final_assets/vkomic-${VERSION}-${{ matrix.name }}.deb" || echo "::warning::no .deb staged"
             [ -n "${RPM:-}" ] && cp "$RPM" "final_assets/vkomic-${VERSION}-${{ matrix.name }}.rpm" || echo "::warning::no .rpm staged"
           else

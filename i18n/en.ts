@@ -156,11 +156,22 @@ export const en: Translations = {
       "This file is temporarily unavailable on VK. Try again later.",
     errorVkDeleted:
       "This file is no longer available or has been deleted on VK.",
+    errorVkRateLimited:
+      "VK is temporarily rate-limiting downloads. Wait a moment and try again.",
+    errorVkLinkExpired:
+      "The VK link expired or access was denied. Try again to refresh the link.",
+    errorNetwork:
+      "Connection interrupted during download. Try again to resume.",
+    errorFileSystem:
+      "Couldn't save the file to the download folder.",
+    errorHttp:
+      "VK returned an unexpected error for this file.",
     errorInterrupted: "Download interrupted.",
     errorNoFolder: "No download folder selected.",
     errorReset: "Couldn't restart the download.",
     noFolderAlert: "Please choose a download folder in Settings first.",
     retry: "Try again",
+    removeFailed: "Remove failed",
   },
 
   // VK errors
@@ -190,6 +201,7 @@ export const en: Translations = {
     cancel: "Cancel",
     resetDownload: "Restart",
     openFolder: "Show in folder",
+    removeFromList: "Remove from list",
   },
 
   // Update Modal

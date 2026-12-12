@@ -155,12 +155,23 @@ export const fr = {
       "Ce fichier est temporairement indisponible sur VK. Réessayez plus tard.",
     errorVkDeleted:
       "Ce fichier n'est plus disponible ou a été supprimé sur VK.",
+    errorVkRateLimited:
+      "VK limite temporairement les téléchargements. Patientez un instant puis réessayez.",
+    errorVkLinkExpired:
+      "Le lien VK a expiré ou l'accès a été refusé. Réessayez pour actualiser le lien.",
+    errorNetwork:
+      "Connexion interrompue pendant le téléchargement. Réessayez pour reprendre.",
+    errorFileSystem:
+      "Impossible d'enregistrer le fichier dans le dossier de téléchargement.",
+    errorHttp:
+      "VK a renvoyé une erreur inattendue pour ce fichier.",
     errorInterrupted: "Téléchargement interrompu.",
     errorNoFolder: "Aucun dossier de téléchargement sélectionné.",
     errorReset: "Impossible de recommencer le téléchargement.",
     noFolderAlert:
       "Veuillez d'abord choisir un dossier de téléchargement dans les Paramètres.",
     retry: "Réessayer",
+    removeFailed: "Retirer les échecs",
   },
 
   // VK errors
@@ -190,6 +201,7 @@ export const fr = {
     cancel: "Annuler",
     resetDownload: "Recommencer",
     openFolder: "Ouvrir le dossier",
+    removeFromList: "Retirer de la liste",
   },
 
   // Update Modal
