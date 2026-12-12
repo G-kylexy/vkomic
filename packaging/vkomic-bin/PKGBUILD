@@ -2,7 +2,7 @@
 # AUR : vkomic-bin — binaire natif Arch (évite le conflit EGL de l'AppImage, issue #43).
 # Utilise le .deb de la release GitHub et le WebKit système.
 pkgname=vkomic-bin
-_pkgver=1.4.2
+_pkgver=1.5.2
 pkgver=${_pkgver}
 pkgrel=1
 pkgdesc="Lecteur et téléchargeur de comics VK (Tauri)"
@@ -14,7 +14,7 @@ optdepends=('libayatana-appindicator: tray')
 provides=('vkomic')
 conflicts=('vkomic')
 source=("vkomic-${_pkgver}-linux-x64.deb::https://github.com/G-kylexy/vkomic/releases/download/v${_pkgver}/vkomic-${_pkgver}-linux-x64.deb")
-sha256sums=('SKIP')
+sha256sums=('b63927cdb64009ef6a2f673aaeb7f35fe7010ef881a1933e7cf8f34422f8e482')
 
 package() {
   # Le .deb Tauri contient usr/bin/vkomic + usr/share/{applications,icons,doc}
