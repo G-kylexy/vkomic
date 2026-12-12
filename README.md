@@ -45,3 +45,9 @@ Rendez-vous sur la dernière release : https://github.com/G-kylexy/vkomic/releas
    ```bash
    npm run tauri:build
    ```
+
+## Contributeurs
+
+- [@G-kylexy](https://github.com/G-kylexy) : créateur de Vkomic
+- [@ynizon](https://github.com/ynizon) : application Android (couvertures, CBZ/CBR, profils, tri, export de la liste)
+- [@dragouf](https://github.com/dragouf) : application PC (ouverture d'une collection sur VK, titres alternatifs des séries)
