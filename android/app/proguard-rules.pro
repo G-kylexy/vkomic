@@ -12,3 +12,6 @@
 -keep class com.facebook.react.turbomodule.** { *; }
 
 # Add any project specific keep options here:
+
+# junrar (.cbr archives) logs through slf4j, which the app has no backend for.
+-dontwarn org.slf4j.**

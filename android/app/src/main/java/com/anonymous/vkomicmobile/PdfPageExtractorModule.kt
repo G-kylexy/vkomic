@@ -16,8 +16,11 @@ import android.view.WindowManager
 import com.facebook.react.bridge.*
 import kotlinx.coroutines.*
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileNotFoundException
 import java.io.FileOutputStream
+import java.io.IOException
+import java.io.InputStream
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -29,12 +32,13 @@ class PdfPageExtractorModule(private val reactContext: ReactApplicationContext) 
     companion object {
         const val TAG = "PdfPageExtractor"
         const val CACHE_SUBDIR = "pdf_pages_cache"
+        private const val MAX_OUTPUT_PIXELS = 48_000_000.0
     }
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private var currentDocId: String? = null
-    private var currentRenderer: PdfRenderer? = null
-    private var currentPfd: ParcelFileDescriptor? = null
+    // The open album: a PDF or a comic book archive (.cbz).
+    private var currentSource: PageSource? = null
     private var currentPageCount: Int = 0
 
     // JAVASCRIPT: Object Pooling pour éviter la surcharge du Garbage Collector
@@ -149,12 +153,82 @@ class PdfPageExtractorModule(private val reactContext: ReactApplicationContext) 
         return Pair(pfd, openRendererFor(pfd))
     }
 
+    /** Height of a page drawn [width] pixels wide; refuses shapes that would exhaust the memory. */
+    private fun outputHeight(width: Int, pageW: Int, pageH: Int): Int {
+        val height = width * pageH.toDouble() / pageW
+        if (width * height > MAX_OUTPUT_PIXELS) throw IOException("Page too tall: $pageW x $pageH")
+        return max(1, height.roundToInt())
+    }
+
+    private fun localFile(uri: String) = if (uri.startsWith("file://")) File(uri.substring(7)) else File(uri)
+
+    private fun openStream(uri: String): InputStream =
+        if (uri.startsWith("content://")) {
+            reactContext.contentResolver.openInputStream(Uri.parse(uri))
+                ?: throw FileNotFoundException("File not found: $uri")
+        } else {
+            val file = localFile(uri)
+            if (!file.exists()) throw FileNotFoundException("File not found: $uri")
+            file.inputStream()
+        }
+
     /**
-     * The document's size. Descriptors from the storage access framework report
-     * -1, so the provider is asked instead.
+     * Opens the album with the reader its first bytes call for, whatever its
+     * extension: zip (.cbz), RAR (.cbr) or PDF.
      */
-    private fun documentSize(uri: String, pfd: ParcelFileDescriptor): Long {
-        if (pfd.statSize >= 0 || !uri.startsWith("content://")) return pfd.statSize
+    private fun openSource(uri: String): PageSource {
+        val header = ByteArray(8)
+        val read = openStream(uri).use { it.read(header) }
+        if (isZipHeader(header, read)) return ImagePageSource(ZipComicArchive(openFile(uri)))
+        if (isRarHeader(header, read)) return ImagePageSource(RarComicArchive(openFile(uri), unpackDir()))
+        val (pfd, renderer) = openPdf(uri)
+        return PdfPageSource(pfd, renderer)
+    }
+
+    /** Pages unpacked from the open album, deleted when it closes. */
+    private fun unpackDir() = File(getCacheDir(), "open_album")
+
+    /**
+     * The file read in place, like PDFs; from a copy in the cache when its
+     * provider gives no seekable descriptor.
+     */
+    private fun openFile(uri: String): RandomSource {
+        if (!uri.startsWith("content://")) {
+            val input = FileInputStream(localFile(uri))
+            return ChannelSource(input.channel, input)
+        }
+        val pfd = reactContext.contentResolver.openFileDescriptor(Uri.parse(uri), "r")
+            ?: throw FileNotFoundException("File not found: $uri")
+        val input = ParcelFileDescriptor.AutoCloseInputStream(pfd)
+        try {
+            input.channel.position()
+            return ChannelSource(input.channel, input)
+        } catch (e: IOException) {
+            Log.w(TAG, "Cannot read $uri in place, copying it", e)
+        }
+        val dir = unpackDir().apply { mkdirs() }
+        val copy = File(dir, "source")
+        input.use { from ->
+            FileOutputStream(copy).use { to ->
+                val buffer = ByteArray(1024 * 1024)
+                while (true) {
+                    val n = from.read(buffer)
+                    if (n < 0) break
+                    if (dir.usableSpace < ArchiveLimits().minFreeBytes) throw ArchiveLimitException("Not enough free space")
+                    to.write(buffer, 0, n)
+                }
+            }
+        }
+        val copied = FileInputStream(copy)
+        return ChannelSource(copied.channel, copied)
+    }
+
+    /**
+     * The document's size. The storage access framework reports no size on its
+     * descriptors, so the provider is asked.
+     */
+    private fun documentSize(uri: String): Long {
+        if (!uri.startsWith("content://")) return localFile(uri).length()
         return try {
             reactContext.contentResolver
                 .query(Uri.parse(uri), arrayOf(OpenableColumns.SIZE), null, null, null)
@@ -172,18 +246,17 @@ class PdfPageExtractorModule(private val reactContext: ReactApplicationContext) 
             try {
                 closeDocumentInternal()
 
-                Log.i(TAG, "Opening PDF: $uri")
-                val (pfd, renderer) = openPdf(uri)
+                Log.i(TAG, "Opening album: $uri")
                 // Rendered pages are cached per document. The size keeps a file
                 // downloaded again under the same URI from reusing stale pages.
-                val docId = "${uri.hashCode()}_${documentSize(uri, pfd)}"
+                val docId = "${uri.hashCode()}_${documentSize(uri)}"
+                val source = openSource(uri)
 
                 currentDocId = docId
-                currentPfd = pfd
-                currentRenderer = renderer
-                currentPageCount = renderer.pageCount
+                currentSource = source
+                currentPageCount = source.pageCount
 
-                Log.i(TAG, "PDF opened: $currentPageCount pages")
+                Log.i(TAG, "Album opened: $currentPageCount pages")
 
                 val result = Arguments.createMap().apply {
                     putInt("pageCount", currentPageCount)
@@ -193,7 +266,7 @@ class PdfPageExtractorModule(private val reactContext: ReactApplicationContext) 
                 withContext(Dispatchers.Main) {
                     promise.resolve(result)
                 }
-            } catch (e: Exception) {
+            } catch (e: Throwable) { // Running out of memory on a huge page is an error too.
                 Log.e(TAG, "Failed to open document", e)
                 withContext(Dispatchers.Main) {
                     promise.reject("OPEN_ERROR", e.message)
@@ -207,7 +280,7 @@ class PdfPageExtractorModule(private val reactContext: ReactApplicationContext) 
         // Use a standard Dispatchers.IO scope but isolate extract scope
         scopeExtract.launch {
             try {
-                val renderer = currentRenderer
+                val renderer = currentSource
                     ?: throw IllegalStateException("Document not opened")
 
                 if (pageNum < 0 || pageNum >= currentPageCount) {
@@ -227,18 +300,16 @@ class PdfPageExtractorModule(private val reactContext: ReactApplicationContext) 
                 // PdfRenderer is NOT thread-safe. We must ensure only ONE page is rendered at a time per document
                 val (absolutePath, success) = synchronized(renderer) {
                     // Check again inside block in case closed while waiting
-                    if (currentRenderer == null) {
+                    if (currentSource == null) {
                         Pair("", false)
                     } else {
                         val startedAt = SystemClock.elapsedRealtime()
-                        val page = renderer.openPage(pageNum)
-                        val aspectRatio = page.height.toDouble() / page.width.toDouble()
-                        val height = (width * aspectRatio).toInt()
+                        val (pageW, pageH) = renderer.pageSize(pageNum)
+                        val height = outputHeight(width, pageW, pageH)
 
                         val bitmap = getBitmapFromPool(width, height)
 
-                        page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                        page.close()
+                        renderer.render(pageNum, bitmap, null)
                         val renderedAt = SystemClock.elapsedRealtime()
 
                         // JPEG: lossy WebP took several times longer to encode, and the
@@ -268,7 +339,7 @@ class PdfPageExtractorModule(private val reactContext: ReactApplicationContext) 
                    }
                 }
                 
-            } catch (e: Exception) {
+            } catch (e: Throwable) { // Running out of memory on a huge page is an error too.
                 Log.e(TAG, "Failed to extract page $pageNum", e)
                 withContext(Dispatchers.Main) {
                     promise.reject("EXTRACT_ERROR", e.message)
@@ -282,13 +353,13 @@ class PdfPageExtractorModule(private val reactContext: ReactApplicationContext) 
      * letterboxing) onto an outputWidth x outputHeight bitmap.
      */
     private fun regionMatrix(
-        page: PdfRenderer.Page,
+        pageSize: Pair<Int, Int>,
         cropX: Double, cropY: Double,
         cropW: Double, cropH: Double,
         outputWidth: Int, outputHeight: Int,
     ): Matrix {
-        val pageW = page.width.toFloat()
-        val pageH = page.height.toFloat()
+        val pageW = pageSize.first.toFloat()
+        val pageH = pageSize.second.toFloat()
         // Scale: combien de pixels de sortie par unité normalisée de page
         val sx = outputWidth.toFloat() / (cropW.toFloat() * pageW)
         val sy = outputHeight.toFloat() / (cropH.toFloat() * pageH)
@@ -317,7 +388,7 @@ class PdfPageExtractorModule(private val reactContext: ReactApplicationContext) 
         currentRegionJob?.cancel()
         currentRegionJob = scopeExtract.launch {
             try {
-                val renderer = currentRenderer
+                val renderer = currentSource
                     ?: throw IllegalStateException("Document not opened")
 
                 if (pageNum < 0 || pageNum >= currentPageCount) {
@@ -325,23 +396,20 @@ class PdfPageExtractorModule(private val reactContext: ReactApplicationContext) 
                 }
 
                 val (absolutePath, success) = synchronized(renderer) {
-                    if (currentRenderer == null) {
+                    if (currentSource == null) {
                         Pair("", false)
                     } else {
-                        val page = renderer.openPage(pageNum)
-                        val matrix = regionMatrix(page, cropX, cropY, cropW, cropH, outputWidth, outputHeight)
+                        val matrix = regionMatrix(renderer.pageSize(pageNum), cropX, cropY, cropW, cropH, outputWidth, outputHeight)
 
                         // Si on a été annulé en attendant le lock, on arrête les frais avant de calculer
                         if (!isActive) {
-                            page.close()
                             return@synchronized Pair("", false)
                         }
 
                         val bitmap = Bitmap.createBitmap(outputWidth, outputHeight, Bitmap.Config.ARGB_8888)
                         bitmap.eraseColor(Color.BLACK)
 
-                        page.render(bitmap, null, matrix, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                        page.close()
+                        renderer.render(pageNum, bitmap, matrix)
 
                         // Vérifier encore une fois avant l'écriture de l'image
                         if (!isActive) {
@@ -369,7 +437,7 @@ class PdfPageExtractorModule(private val reactContext: ReactApplicationContext) 
                 } else {
                     withContext(Dispatchers.Main) { promise.reject("RENDER_ERROR", "Document closed before rendering") }
                 }
-            } catch (e: Exception) {
+            } catch (e: Throwable) { // Running out of memory on a huge page is an error too.
                 Log.e(TAG, "extractPageRegion failed page $pageNum", e)
                 withContext(Dispatchers.Main) { promise.reject("EXTRACT_REGION_ERROR", e.message) }
             }
@@ -385,7 +453,7 @@ class PdfPageExtractorModule(private val reactContext: ReactApplicationContext) 
     fun detectPanels(pageNum: Int, rightToLeft: Boolean, promise: Promise) {
         scopeExtract.launch {
             try {
-                val renderer = currentRenderer
+                val renderer = currentSource
                     ?: throw IllegalStateException("Document not opened")
                 if (pageNum < 0 || pageNum >= currentPageCount) {
                     throw IllegalArgumentException("Page index out of bounds: $pageNum")
@@ -395,13 +463,12 @@ class PdfPageExtractorModule(private val reactContext: ReactApplicationContext) 
                 val (aspect, panels) = panelCache[key] ?: run {
                     val startedAt = SystemClock.elapsedRealtime()
                     val (bitmap, ratio) = synchronized(renderer) {
-                        val page = renderer.openPage(pageNum)
-                        val pageRatio = page.height.toDouble() / page.width
+                        val (pageW, pageH) = renderer.pageSize(pageNum)
+                        val pageRatio = pageH.toDouble() / pageW
                         val width = PanelDetector.DETECT_WIDTH
-                        val small = Bitmap.createBitmap(width, max(1, (width * pageRatio).roundToInt()), Bitmap.Config.ARGB_8888)
+                        val small = Bitmap.createBitmap(width, outputHeight(width, pageW, pageH), Bitmap.Config.ARGB_8888)
                         small.eraseColor(Color.WHITE)
-                        page.render(small, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                        page.close()
+                        renderer.render(pageNum, small, null)
                         Pair(small, pageRatio)
                     }
                     val pixels = IntArray(bitmap.width * bitmap.height)
@@ -425,7 +492,7 @@ class PdfPageExtractorModule(private val reactContext: ReactApplicationContext) 
                     })
                 }
                 withContext(Dispatchers.Main) { promise.resolve(result) }
-            } catch (e: Exception) {
+            } catch (e: Throwable) { // Running out of memory on a huge page is an error too.
                 Log.e(TAG, "detectPanels failed page $pageNum", e)
                 withContext(Dispatchers.Main) { promise.reject("DETECT_PANELS_ERROR", e.message) }
             }
@@ -448,7 +515,7 @@ class PdfPageExtractorModule(private val reactContext: ReactApplicationContext) 
     ) {
         scopeExtract.launch {
             try {
-                val renderer = currentRenderer
+                val renderer = currentSource
                     ?: throw IllegalStateException("Document not opened")
                 if (pageNum < 0 || pageNum >= currentPageCount) {
                     throw IllegalArgumentException("Page index out of bounds: $pageNum")
@@ -461,17 +528,16 @@ class PdfPageExtractorModule(private val reactContext: ReactApplicationContext) 
                 )
                 if (file.length() == 0L) {
                     synchronized(renderer) {
-                        val page = renderer.openPage(pageNum)
-                        val matrix = regionMatrix(page, cropX, cropY, cropW, cropH, outputWidth, outputHeight)
+                        val pageSize = renderer.pageSize(pageNum)
+                        val matrix = regionMatrix(pageSize, cropX, cropY, cropW, cropH, outputWidth, outputHeight)
                         val bitmap = Bitmap.createBitmap(outputWidth, outputHeight, Bitmap.Config.ARGB_8888)
                         // Black around the page, white under it: PDF pages need not paint
                         // their own background.
                         bitmap.eraseColor(Color.BLACK)
-                        val pageArea = RectF(0f, 0f, page.width.toFloat(), page.height.toFloat())
+                        val pageArea = RectF(0f, 0f, pageSize.first.toFloat(), pageSize.second.toFloat())
                         matrix.mapRect(pageArea)
                         Canvas(bitmap).drawRect(pageArea, Paint().apply { color = Color.WHITE })
-                        page.render(bitmap, null, matrix, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                        page.close()
+                        renderer.render(pageNum, bitmap, matrix)
                         val partial = File(file.path + ".part")
                         FileOutputStream(partial).use { output ->
                             bitmap.compress(Bitmap.CompressFormat.JPEG, 90, output)
@@ -481,7 +547,7 @@ class PdfPageExtractorModule(private val reactContext: ReactApplicationContext) 
                     }
                 }
                 withContext(Dispatchers.Main) { promise.resolve(file.absolutePath) }
-            } catch (e: Exception) {
+            } catch (e: Throwable) { // Running out of memory on a huge page is an error too.
                 Log.e(TAG, "extractPanel failed page $pageNum", e)
                 withContext(Dispatchers.Main) { promise.reject("EXTRACT_PANEL_ERROR", e.message) }
             }
@@ -518,18 +584,17 @@ class PdfPageExtractorModule(private val reactContext: ReactApplicationContext) 
             try {
                 clearBitmapPool()
                 // Wait/sync before closing to avoid crashing active renders
-                currentRenderer?.let {
+                currentSource?.let {
                     synchronized(it) {
                         it.close()
                     }
                 }
-                currentPfd?.close()
                 Log.i(TAG, "Document closed")
             } catch (e: Exception) {
                 Log.w(TAG, "Error closing document", e)
             }
-            currentRenderer = null
-            currentPfd = null
+            unpackDir().deleteRecursively()
+            currentSource = null
             currentDocId = null
             currentPageCount = 0
             panelCache.clear()

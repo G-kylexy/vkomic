@@ -99,7 +99,8 @@ export const BottomNav: React.FC<BottomNavProps> = ({
               <Text
                 style={[styles.label, { color: isActive ? "#fff" : palette.muted }]}
                 numberOfLines={1}
-                ellipsizeMode="tail"
+                adjustsFontSizeToFit
+                minimumFontScale={0.7}
               >
                 {tab.label}
               </Text>
